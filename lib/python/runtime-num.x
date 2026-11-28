@@ -1198,15 +1198,39 @@
   (fn (_ l a i)
     (let ((v (%py-b-opt a i ()))) (if (null? v) (pb-len l) (%py-b-clamp v (pb-len l))))))
 
+;
+; THE WINDOW A SEARCH READS, for find, index, count and their mirrors on str,
+; bytes and bytearray: (start . window), from the args after the needle.  The
+; length is taken once, and a window running to the end is the list's own
+; tail rather than a copy (%pb-window).
+;   No window -- nil -- when the bounds name none: a start past the end, or
+; an end before the start.  CPython finds nothing there, not even the empty
+; needle, so 'abc'.count('', 5) is 0 and 'abc'.find('', 2, 1) is -1; the
+; clamped bounds alone read both as the empty window at the end, which has
+; the empty needle once.
+(def %py-span
+  (fn (_ l a)
+    (let ((n (pb-len l)) (raw (python-boolnorm (%py-b-opt a 1 0))))
+      (let ((s (%py-b-clamp raw n)) (e (%py-b-clamp (%py-b-opt a 2 n) n)))
+        (if (if (< e s) #t (> (if (< raw 0) (+ n raw) raw) n))
+          ()
+          (pair s (%pb-window l s e n)))))))
+
 ; A SEARCH IS A SEARCH OF THE WINDOW, and the answer is an index into the
-; whole -- so the window's start goes back on before it is returned.
+; whole -- so the window's start goes back on before it is returned.  The
+; needle is taken first, so a wrong one is refused whatever the bounds.
+(def %py-search-in
+  (fn (_ l a n rev)
+    (let ((sp (%py-span l a)))
+      (if (null? sp)
+        (python-fx- 0 1)
+        (let ((r (if rev (%pb-rfind (rest sp) n) (%pb-find (rest sp) n))))
+          (if (python-fx< r 0) r (%py-fx+ r (first sp))))))))
+(def %py-count-in
+  (fn (_ l a n)
+    (let ((sp (%py-span l a))) (if (null? sp) 0 (%pb-count (rest sp) n 0)))))
 (def %py-b-search
-  (fn (_ l a rev)
-    (let ((s (%py-b-start l a 1)))
-      (let ((e (%py-b-end l a 2)))
-        (let ((w (%pb-sub l s (- e s))) (n (%py-b-needle (first a))))
-          (let ((r (if rev (%pb-rfind w n) (%pb-find w n))))
-            (if (< r 0) r (+ r s))))))))
+  (fn (_ l a rev) (%py-search-in l a (%py-b-needle (first a)) rev)))
 (def %py-b-args
   (fn (self args) (if (null? args) () (pair (%py-b-arg (first args)) (self (rest args))))))
 (def %py-b-opt
@@ -1374,9 +1398,7 @@
       ((Str8 =? name "index")    (fn (_ . a) (%py-b-index (%py-b-search l a #f))))
       ((Str8 =? name "rindex")   (fn (_ . a) (%py-b-index (%py-b-search l a #t))))
       ((Str8 =? name "count")
-        (fn (_ . a)
-          (let ((s (%py-b-start l a 1)))
-            (%pb-count (%pb-sub l s (- (%py-b-end l a 2) s)) (%py-b-needle (first a)) 0))))
+        (fn (_ . a) (%py-count-in l a (%py-b-needle (first a)))))
       ((Str8 =? name "startswith") (fn (_ . a) (%py-b-affix l a %pb-starts?)))
       ((Str8 =? name "endswith") (fn (_ . a) (%py-b-affix l a %pb-ends?)))
       ((Str8 =? name "upper")      (fn (_ . a) (mk (%pb-upper l))))

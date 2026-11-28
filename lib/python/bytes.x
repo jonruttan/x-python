@@ -96,16 +96,32 @@
     (if (null? l) (List reverse acc) (self (rest l) (pair (int->char (first l)) acc)))))
 
 ; --- the sequence ------------------------------------------------------------
-(def pb-len (fn (_ l) (List length l)))
+; A LENGTH IS THE BUNDLE'S OWN COUNT, not `List length`, which is a
+; `List fold` and pays a closure call per element on top of the fold's entry.
+(def pb-len (fn (_ l) (python-length l)))
 (def %pb-ref (fn (_ l i) (List ref i l)))
 
+; k IS A COUNT THE CALLER CLAMPED -- a slice's bound, a needle's length, a
+; codec's width -- so it rides the doors; see python-rev-onto for the shape.
 (def %pb-drop
-  (fn (self k l) (if (if (<= k 0) #t (null? l)) l (self (- k 1) (rest l)))))
+  (fn (self k l)
+    (match
+      ((eq? l ()) l)
+      ((python-fx< k 1) l)
+      (#t (self (python-fx- k 1) (rest l))))))
 (def %pb-take
   (fn (self k l acc)
-    (if (if (<= k 0) #t (null? l)) (List reverse acc)
-      (self (- k 1) (rest l) (pair (first l) acc)))))
+    (match
+      ((eq? l ()) (python-reverse acc))
+      ((python-fx< k 1) (python-reverse acc))
+      (#t (self (python-fx- k 1) (rest l) (pair (first l) acc))))))
 (def %pb-sub (fn (_ l i n) (%pb-take n (%pb-drop i l) ())))
+; THE WINDOW FROM s TO e of a list of length n.  One that runs to the end is
+; the list's own tail -- a search reads it and keeps nothing, so copying it
+; only made garbage the size of the string.
+(def %pb-window
+  (fn (_ l s e n)
+    (if (python-fx< e n) (%pb-sub l s (python-fx- e s)) (%pb-drop s l))))
 
 ; PUSH EACH BYTE OF `l` ONTO `b`, which reverses l against b.  Both callers
 ; want that: %pb-cat hands it a reversed a, and the accumulating walks hand
@@ -140,33 +156,44 @@
 ; --- search ------------------------------------------------------------------
 (def %pb-at?
   (fn (self hay ndl)
-    (if (null? ndl) #t
-      (if (null? hay) #f
-        (if (= (first hay) (first ndl)) (self (rest hay) (rest ndl)) #f)))))
+    (match
+      ((eq? ndl ()) #t)
+      ((eq? hay ()) #f)
+      ((%py-fx= (first hay) (first ndl)) (self (rest hay) (rest ndl)))
+      (#t #f))))
 
 (def %pb-find-go
   (fn (self hay ndl i)
-    (if (%pb-at? hay ndl) i
-      (if (null? hay) (- 0 1) (self (rest hay) ndl (+ i 1))))))
+    (match
+      ((%pb-at? hay ndl) i)
+      ((eq? hay ()) (python-fx- 0 1))
+      (#t (self (rest hay) ndl (%py-fx+ i 1))))))
 (def %pb-find (fn (_ hay ndl) (%pb-find-go hay ndl 0)))
 
+; The empty needle is found at the very end too, so 'abc'.rfind('') is 3.
 (def %pb-rfind-go
   (fn (self hay ndl i best)
-    (if (null? hay) best
-      (self (rest hay) ndl (+ i 1) (if (%pb-at? hay ndl) i best)))))
+    (match
+      ((eq? hay ()) (if (eq? ndl ()) i best))
+      ((%pb-at? hay ndl) (self (rest hay) ndl (%py-fx+ i 1) i))
+      (#t (self (rest hay) ndl (%py-fx+ i 1) best)))))
 (def %pb-rfind (fn (_ hay ndl) (%pb-rfind-go hay ndl 0 (- 0 1))))
 
 ; NON-OVERLAPPING, as Python counts: b"aaa".count(b"aa") is 1.  An EMPTY
 ; needle is found between every pair of bytes and at both ends, which is
 ; len+1 -- Python says so and every other answer here is a special case
-; waiting to be found by a test.
+; waiting to be found by a test.  The needle's length is taken once, not at
+; every match.
+(def %pb-count-go
+  (fn (self hay ndl m acc)
+    (match
+      ((eq? hay ()) acc)
+      ((%pb-at? hay ndl) (self (%pb-drop m hay) ndl m (%py-fx+ acc 1)))
+      (#t (self (rest hay) ndl m acc)))))
 (def %pb-count
-  (fn (self hay ndl acc)
-    (if (null? ndl) (+ (List length hay) 1)
-      (if (null? hay) acc
-        (if (%pb-at? hay ndl)
-          (self (%pb-drop (List length ndl) hay) ndl (+ acc 1))
-          (self (rest hay) ndl acc))))))
+  (fn (_ hay ndl acc)
+    (if (null? ndl) (%py-fx+ (pb-len hay) 1)
+      (%pb-count-go hay ndl (pb-len ndl) acc))))
 
 (def %pb-starts? (fn (_ l p) (%pb-at? l p)))
 (def %pb-ends?
