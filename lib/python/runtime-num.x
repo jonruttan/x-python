@@ -928,6 +928,9 @@
           (if (null? m)
             (%py-in-pull a (%py-iter-open b (%py-in-refusal b)))
             (%py-truthy (m a)))))
+      ; `x in C` asks C's metaclass, by __contains__ or else by iterating
+      ((if (%py-class-is b) (%py-meta-has? b "__contains__") #f) (%py-truthy ((%py-meta-dunder b "__contains__") a)))
+      ((if (%py-class-is b) (%py-meta-has? b "__iter__") #f) (%py-in-pull a (%py-iter-open b (%py-in-refusal b))))
       ((python-arr-is b) (python-in-walk a (python-arr-el b)))
       ((python-dq-is b) (python-in-walk a (python-dq-el b)))
       ((python-bytes-is b)

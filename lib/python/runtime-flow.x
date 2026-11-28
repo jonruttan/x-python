@@ -1787,11 +1787,111 @@
 ; name and its bases as written, and what it answers is what the name is bound
 ; to.  The body here is MAKE, which takes the bases and answers the class; a
 ; class written with none has object.
+; KWS are the header's keywords, metaclass= among them, as (name . value)
+; rows; MAKE runs the body and hands its rows to %py-class-finish.  The
+; program's own __build_class__ is given the keywords as keywords.
 (def %py-class-build
-  (fn (_ bc name bases make)
+  (fn (_ bc name bases kws make)
     (if (same? bc %py-build-class)
-      (make (if (null? bases) (list python-cls-object) bases))
-      (apply %py-call (pair bc (pair make (pair (python-str-of-x name) bases)))))))
+      (make bases kws)
+      (%py-kwcall bc (pair (fn (_ bs) (make bs kws)) (pair (python-str-of-x name) bases)) kws))))
+
+; A class statement's last step, once the body has filled ROWS: its metaclass
+; makes the class.  The metaclass is the one the header names, or else the
+; most derived of the bases' (%py-meta-winner).  type makes the class here,
+; from the rows, as a class statement always has; any other is called as
+; Python calls it, with the name, the bases as a tuple, the namespace and the
+; header's other keywords.
+(def %py-class-finish
+  (fn (_ name bases rows kws)
+    (let ((named (python-alist-find "metaclass" kws)) (kw (%py-kws-drop kws "metaclass")))
+      (let ((meta (match
+                    ((null? named) (%py-meta-winner bases %py-cls-type))
+                    ; a metaclass that is a class still yields to a base's
+                    ; that derives from it; a function is called as it is
+                    ((%py-class-is (rest named)) (%py-meta-winner bases (rest named)))
+                    (#t (rest named)))))
+        (if (same? meta %py-cls-type)
+          (%py-type-make %py-cls-type name (if (null? bases) (list python-cls-object) bases) rows kw)
+          (%py-kwcall meta
+            (list (python-str-of-x name) (python-tuple-of-list bases)
+              (%py-meta-ns meta name bases rows kw))
+            kw))))))
+
+; The keyword rows without NAME's.
+(def %py-kws-drop
+  (fn (self kws name)
+    (match
+      ((null? kws) ())
+      ((Str8 =? (first (first kws)) name) (self (rest kws) name))
+      (#t (pair (first kws) (self (rest kws) name))))))
+
+; The metaclass of the class to be made: WIN, unless a base's metaclass derives
+; from it -- then that one, since a class's metaclass must be its bases' or
+; below them.  Two that neither derives from are the conflict Python refuses.
+(def %py-meta-winner
+  (fn (self bases win)
+    (match
+      ((null? bases) win)
+      ; a base that is no class has no metaclass to weigh: %py-mkclass
+      ; refuses it with a TypeError
+      ((not (%py-class-is (first bases))) (self (rest bases) win))
+      (#t (let ((m (%py-meta-of (first bases))))
+            (match
+              ((python-subclass? win m) (self (rest bases) win))
+              ((python-subclass? m win) (self (rest bases) m))
+              (#t (Err raise (lit type)
+                    "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases"
+                    ()))))))))
+
+; The namespace a metaclass is handed: what its __prepare__ answers, with the
+; body's rows stored into it in the order the body bound them, so a namespace
+; that watches its stores sees each one.  type's __prepare__ answers a dict.
+(def %py-meta-ns
+  (fn (_ meta name bases rows kw)
+    (let ((ns (if (%py-class-is meta)
+                (%py-kwcall (%py-getattr meta "__prepare__")
+                  (list (python-str-of-x name) (python-tuple-of-list bases)) kw)
+                (python-dict-new ()))))
+      (%seq (%py-meta-ns-fill ns rows) ns))))
+(def %py-meta-ns-fill
+  (fn (self ns rows)
+    (if (null? rows) ()
+      (%seq (%py-setindex ns (python-str-of-x (first (first rows))) (rest (first rows)))
+        (self ns (rest rows))))))
+
+; What type.__new__ does with a class's parts, whichever metaclass MCLS is
+; making it: the class, carrying MCLS unless MCLS is type, and then
+; __init_subclass__ on its parent with the header's keywords.
+(def %py-type-make
+  (fn (_ mcls name bases rows kws)
+    (let ((cls (%py-mkclass name bases
+                 (if (same? mcls %py-cls-type) rows (pair (pair "%meta" mcls) rows)))))
+      (%seq (%py-init-subclass cls kws) cls))))
+
+; __init_subclass__ IS ASKED OF THE PARENT, never of the class just made, and
+; is a classmethod whether or not it says so.  object's takes no keywords, so
+; keywords nobody takes are refused under the new class's name.
+(def %py-init-subclass
+  (fn (_ cls kws)
+    (let ((m (%py-method-find-bases (%py-class-bases cls) "__init_subclass__")))
+      (match
+        ((null? m)
+          (if (null? kws) ()
+            (Err raise (lit type)
+              (Str8 append (python-class-name cls) ".__init_subclass__() takes no keyword arguments")
+              ())))
+        ((%py-desc-is m) (%py-kwcall (%py-bound-new (%py-desc-fn m) cls) () kws))
+        (#t (%py-kwcall (%py-bound-new m cls) () kws))))))
+
+; type.__call__(cls, *args, **kwargs): the call every class answers when no
+; metaclass says otherwise -- __new__, then __init__ on what it made.
+(def %py-type-call
+  (fn (_ cls a)
+    (let ((kws (%py-kws-of-dict (%py-kwargs-of a))) (pos (%py-args-strip-kw a)))
+      (if (null? kws)
+        (%py-instantiate-plain cls pos)
+        (%py-kwcall-class cls pos kws)))))
 ; The runtime's own, which only a class statement can use: CPython's calls the
 ; body with a namespace, and a body here is not a function of one.
 (def %py-build-class
@@ -1894,7 +1994,13 @@
 ; function under the key "%ctor", which no Python identifier can spell (method
 ; names come from tok-name, and % is not a name character), so a class body can
 ; never shadow it by accident.
+; A METACLASS'S __call__ IS WHAT CALLING ITS CLASS MEANS, so it is asked first;
+; without one a class is called the way type calls it.
 (set! python-instantiate
+  (fn (_ cls args)
+    (let ((call (%py-meta-dunder cls "__call__")))
+      (if (null? call) (%py-instantiate-plain cls args) (apply call args)))))
+(def %py-instantiate-plain
   (fn (_ cls args)
     (let ((ctor (python-alist-find "%ctor" (%py-class-methods cls))))
       (if (not (null? ctor))
@@ -1906,7 +2012,7 @@
         ; of the class being called.
         (let ((nw (%py-method-find cls "__new__")))
           (let ((o (apply nw (pair cls args))))
-            (if (if (python-obj-is o) (python-subclass? (python-obj-class o) cls) #f)
+            (if (%py-made-of? o cls)
               (%seq
                 ; A SUBCLASS OF A BUILTIN carries one: the %ctor INHERITED from
                 ; the builtin base builds the value, and the instance keeps it.
@@ -1919,7 +2025,8 @@
                 ; __new__ that passed super().__new__ a value of its own keeps
                 ; it, and an iterator argument is read once.
                 (let ((cc (%py-ctor-class cls)))
-                  (if (if (null? cc) #t (not (null? (python-obj-native o))))
+                  (if (match ((null? cc) #t) ((not (python-obj-is o)) #t)
+                        (#t (not (null? (python-obj-native o)))))
                     ()
                     (python-obj-native! o (%py-native-new cc args))))
                 (let ((init (%py-method-find cls "__init__")))
@@ -1936,6 +2043,15 @@
                           (Str8 append "__init__() should return None, not '"
                             (Str8 append (%py-type-name r) "'")) ()))))))
               o)))))))
+
+; Is O what calling CLS makes, so that __init__ runs on it?  An instance of
+; CLS or below; and, when CLS is a metaclass, a class it or one below it made.
+(def %py-made-of?
+  (fn (_ o cls)
+    (match
+      ((python-obj-is o) (python-subclass? (python-obj-class o) cls))
+      ((%py-class-is o) (python-subclass? (%py-meta-of o) cls))
+      (#t #f))))
 
 ; The value a new instance of a builtin's subclass carries, built by the %ctor
 ; of cc, the class it inherits that constructor from.
@@ -2468,6 +2584,7 @@
       ((python-io-is v) v)
       ((if (python-obj-is v) (not (null? (python-dunder v "__iter__"))) #f)
         ((python-dunder v "__iter__")))
+      ((if (%py-class-is v) (%py-meta-has? v "__iter__") #f) ((%py-meta-dunder v "__iter__")))
       ((%py-range-is v) (%py-range-iter v))
       (#t (%py-src-gen (%py-iter-open v))))))
 (def %py-src-gen
@@ -2510,6 +2627,11 @@
         ; line at a time
         (match
           ((%py-range-is v) (%py-range-iter v))
+          ; a class its metaclass makes iterable, pulled as an object is
+          ((if (%py-class-is v) (%py-meta-has? v "__iter__") #f)
+            (let ((it ((%py-meta-dunder v "__iter__"))))
+              (let ((nx (if (python-obj-is it) (python-dunder it "__next__") ())))
+                (if (null? nx) (pair (%py-iter-answer it) ()) (list (lit %py-cursor) nx)))))
           ((python-io-is v)
             (list (lit %py-cursor)
               (fn (_) (let ((l (python-io-line! v))) (if (null? l) %py-gen-done l)))))

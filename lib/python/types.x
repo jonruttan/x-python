@@ -424,6 +424,9 @@
 ; And __call__: an object called like a function.  runtime.x owns the
 ; dunder protocol, so the type's call handler reaches it through a hook.
 (def %py-obj-call ())
+; And a class's text: <class 'Foo'>, unless its metaclass writes a __repr__.
+(def %py-class-text
+  (fn (_ c) (Str8 append "<class '" (Str8 append (python-class-qualname c) "'>"))))
 
 ; A class is (name base methods qualname) and never mutates, so it needs no
 ; cell.  The QUALNAME is the display form and nothing else: a user class prints
@@ -497,7 +500,7 @@
     "PY-CLASS"
     (list
       (pair (lit write)
-        (fn (_ self) (display "<class '" (python-class-qualname self) "'>")))
+        (fn (_ self) (display (%py-class-text self))))
       (pair (lit call)
         (fn (_ self . args) (python-instantiate self args))))))
 

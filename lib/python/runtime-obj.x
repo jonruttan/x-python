@@ -672,6 +672,17 @@
             o
             (%seq (python-obj-native! o (%py-native-new cc (rest args))) o)))))))
 
+(def %py-object-init-subclass
+  (fn (_ cls a)
+    (match
+      ((not (null? (python-dict-entries (%py-kwargs-of a))))
+        (Err raise (lit type)
+          (Str8 append (python-class-name cls) ".__init_subclass__() takes no keyword arguments") ()))
+      ((not (null? (%py-args-strip-kw a)))
+        (Err raise (lit type)
+          (Str8 append "object.__init_subclass__() takes no arguments ("
+            (Str8 append (python-str (python-length (%py-args-strip-kw a))) " given)")) ()))
+      (#t ()))))
 (def python-cls-object
   ; object.__new__ allocates, and having it here is what makes a user
   ; __new__ able to call super().__new__(cls), which reaches it unbound, as
@@ -686,7 +697,12 @@
       (pair "__new__" %py-object-new)
       (pair "__init__" (fn (_ self . args) ()))
       (pair "__setattr__" %py-object-setattr)
-      (pair "__delattr__" %py-object-delattr))
+      (pair "__delattr__" %py-object-delattr)
+      ; the end of every __init_subclass__ chain: it takes nothing more
+      (pair "__init_subclass__"
+        (python-desc-new (lit classmethod)
+          (python-sig! (fn (_ cls . a) (%py-object-init-subclass cls a))
+            "__init_subclass__" (list "cls") 1 #t "kwargs" () #t))))
     "object"))
 
 (def %py-exc-BaseException
@@ -993,6 +1009,67 @@
       (let ((c (%py-method-owner-below (first bs) name)))
         (if (null? c) (self (rest bs) name) c)))))
 
+; --- Metaclasses -------------------------------------------------------------
+;
+; A CLASS'S METACLASS IS A ROW OF ITS OWN, "%meta", under a key no Python name
+; can spell, and written only when it is not type.  A class with no row of its
+; own has its bases' through the walk every row takes, which is how `class
+; Color(Enum)` is made by Enum's metaclass without naming it; a class none of
+; whose bases has one is type's.
+(def %py-meta-of
+  (fn (_ cls)
+    (let ((m (%py-method-find-below cls "%meta")))
+      (if (null? m) %py-cls-type m))))
+
+; The row NAME a metaclass the PROGRAM wrote gives a class, or nil: type's own
+; rows and object's are the default behaviour every class already has, so a
+; class whose metaclass adds nothing is answered as it always was.
+(def %py-meta-row
+  (fn (_ cls name)
+    (let ((meta (%py-meta-of cls)))
+      (if (same? meta %py-cls-type)
+        ()
+        (let ((owner (%py-method-owner-below meta name)))
+          (if (if (null? owner) #t (same? owner %py-cls-type))
+            ()
+            (python-alist-find name (%py-class-methods owner))))))))
+
+(def %py-meta-row-of
+  (fn (_ v name) (if (%py-class-is v) (%py-meta-row v name) ())))
+(def %py-meta-has?
+  (fn (_ v name) (not (null? (%py-meta-row-of v name)))))
+
+; What reading a metaclass row through the class answers: a method binds the
+; class, as a method binds an instance; a classmethod binds the metaclass; a
+; property computes from the class.
+(def %py-meta-get
+  (fn (_ m cls name)
+    (match
+      ((%py-desc-is m)
+        (let ((f (%py-desc-fn m)) (k (%py-desc-py-type m)))
+          (match
+            ((eq? k (lit static)) f)
+            ((eq? k (lit classmethod)) (%py-bound-new f (%py-meta-of cls)))
+            (#t (%py-prop-get m cls name)))))
+      ((%py-desc-get? m) ((python-dunder m "__get__") cls (%py-meta-of cls)))
+      ((%py-fn-is m) (%py-bound-new m cls))
+      (#t m))))
+
+; A value or a class whose metaclass the program wrote and which defines the
+; dunder NAME: that method, as a function of the remaining arguments, or nil.
+; Every operation on a class asks this before doing what it does for any
+; class, and anything that is not a class answers nil at the first test.
+(def %py-meta-dunder
+  (fn (_ v name)
+    (if (%py-class-is v)
+      (let ((e (%py-meta-row v name)))
+        (match
+          ((null? e) ())
+          ((%py-fn-is (rest e)) (%py-bind-method (rest e) v))
+          (#t (let ((b (%py-meta-get (rest e) v name)))
+                (fn (_ . args) (%py-apply-any b args))))))
+      ())))
+
 ; A name a builtin value's own attribute table does not have, answered from its
 ; class's rows: a classmethod binds the class, and a method binds the value, so
 ; `[1].__init__([2])` and `{}.fromkeys(ks)` work as they do read off the class.
@@ -1158,10 +1235,14 @@
     ; class body wrote, so instances see it through the lookup that already
     ; walks the class chain, and an instance attribute of the same name still
     ; shadows it -- %py-obj-attr reads the instance first.
+    ;
+    ; A METACLASS'S __setattr__ takes a store on its classes as a class's
+    ; takes one on its instances; type.__setattr__ is the plain store.
     (if (%py-class-is obj)
-      (if (%py-class-builtin? obj)
-        (%py-immutable-type! "set" obj name)
-        (python-class-methods-set! obj (%py-attr-put (%py-class-methods obj) name v)))
+      (let ((h (%py-meta-dunder obj "__setattr__")))
+        (if (null? h)
+          (%py-class-store! obj name v)
+          (%seq (h (python-str-of-x name) v) ())))
       (if (not (python-obj-is obj))
         (match
           ((%py-mod-is obj) (%py-mod-set! obj name v))
@@ -1189,6 +1270,12 @@
                 ((%py-prop? d) (%py-prop-set d obj name v))
                 ((%py-desc-set? d) (%seq ((python-dunder d "__set__") obj v) ()))
                 (#t (python-obj-set-attrs! obj (%py-attr-put (python-obj-attrs obj) name v)))))))))))
+
+(def %py-class-store!
+  (fn (_ cls name v)
+    (if (%py-class-builtin? cls)
+      (%py-immutable-type! "set" cls name)
+      (python-class-methods-set! cls (%py-attr-put (%py-class-methods cls) name v)))))
 
 ; staticmethod, classmethod and property are CLASSES in Python whose call makes
 ; the descriptor -- applying a decorator IS calling it -- so each is a class
