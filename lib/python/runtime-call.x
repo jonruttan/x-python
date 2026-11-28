@@ -198,27 +198,10 @@
       ; dict(a=1): the keywords are the entries.  A subclass whose constructor
       ; is dict's and that writes no __init__ is built from that dict, the way
       ; D({"a": 1}) is.
-      ((if (%py-class-is f)
-         (if (same? (%py-inherited-ctor f) %py-dict-ctor) (not (%py-init-below-ctor? f)) #f)
-         #f)
-        (let ((d (if (null? pos) (python-dict-new ()) (%py-dict-ctor (first pos)))))
-          (%seq (%py-dict-merge! d (python-dict-new (%py-dict-kwargs kws)))
-            (if (same? f python-cls-dict) d (python-instantiate f (list d))))))
-      ((%py-class-is f)
-        (let ((ctor (python-alist-find "%ctor" (%py-class-methods f))))
-          (let ((csig (if (null? ctor) () (%py-sig-of (rest ctor)))))
-            (if (not (null? csig))
-              (apply (rest ctor) (%py-kw-args csig pos kws))
-              ; a class with a constructor of its own is called through it and
-              ; never runs an __init__, so only one without is asked for one
-              (let ((init (if (null? ctor) (%py-method-find f "__init__") ())))
-                (let ((sig (if (null? init) () (%py-sig-of init))))
-                  (if (null? sig)
-                    (Err raise (lit type)
-                      (Str8 append (python-class-name f) "() takes no keyword arguments") ())
-                    ; the class's own call door, direct: apply would reach it
-                    ; through PY-CLASS's handler, dearer (see %py-apply-any)
-                    (python-instantiate f (%py-kw-args (%py-sig-shift sig) pos kws)))))))))
+      ; a metaclass's __call__ takes the keywords by its own signature
+      ((not (null? (%py-meta-row-of f "__call__")))
+        (%py-kwcall (%py-meta-get (rest (%py-meta-row-of f "__call__")) f "__call__") pos kws))
+      ((%py-class-is f) (%py-kwcall-class f pos kws))
       ; a bound method: its function's signature, with self already supplied
       ((%py-bound-is f)
         (let ((sig (%py-sig-of (%py-bound-fn f))))
@@ -248,6 +231,33 @@
 (def %py-none-holes
   (fn (self l)
     (if (null? l) () (pair (if (same? (first l) python-dflt) () (first l)) (self (rest l))))))
+; A class called with keywords, the way type calls one.
+(def %py-kwcall-class
+  (fn (_ f pos kws)
+    (match
+      ; dict(a=1): the keywords are the entries.  A subclass whose constructor
+      ; is dict's and that writes no __init__ is built from that dict, the way
+      ; D({"a": 1}) is.
+      ((if (same? (%py-inherited-ctor f) %py-dict-ctor) (not (%py-init-below-ctor? f)) #f)
+        (let ((d (if (null? pos) (python-dict-new ()) (%py-dict-ctor (first pos)))))
+          (%seq (%py-dict-merge! d (python-dict-new (%py-dict-kwargs kws)))
+            (if (same? f python-cls-dict) d (%py-instantiate-plain f (list d))))))
+      (#t
+        (let ((ctor (python-alist-find "%ctor" (%py-class-methods f))))
+          (let ((csig (if (null? ctor) () (%py-sig-of (rest ctor)))))
+            (if (not (null? csig))
+              (apply (rest ctor) (%py-kw-args csig pos kws))
+              ; a class with a constructor of its own is called through it and
+              ; never runs an __init__, so only one without is asked for one
+              (let ((init (if (null? ctor) (%py-method-find f "__init__") ())))
+                (let ((sig (if (null? init) () (%py-sig-of init))))
+                  (if (null? sig)
+                    (Err raise (lit type)
+                      (Str8 append (python-class-name f) "() takes no keyword arguments") ())
+                    ; the class's own call door, direct: apply would reach it
+                    ; through PY-CLASS's handler, dearer (see %py-apply-any)
+                    (%py-instantiate-plain f (%py-kw-args (%py-sig-shift sig) pos kws))))))))))))
+
 (def %py-kwcall-attr
   (fn (_ obj name pos kws)
     ; d.update(a=1) merges the keywords
@@ -404,7 +414,7 @@
     ; class, as a lookup through the class would.
     (def obj (%py-super-self sup))
     (def cls? (if (%py-class-is obj) (python-subclass? obj (%py-super-from sup)) #f))
-    (def owner (if cls? obj (python-obj-class obj)))
+    (def owner (if cls? obj (python-type-of obj)))
     (let ((base (%py-class-base (%py-super-from sup))))
       (if (null? base)
         (Err raise (lit attribute)
@@ -582,6 +592,15 @@
       (#t
         (Err raise (lit attribute)
           (Str8 append (Str8 append "'method' object has no attribute '" name) "'") ())))))
+
+; A class's text, now that every helper it needs is defined: its metaclass's
+; __repr__ when the program wrote one, <class '...'> otherwise.
+(set! %py-class-text
+  (fn (_ c)
+    (let ((m (%py-meta-dunder c "__repr__")))
+      (if (null? m)
+        (Str8 append "<class '" (Str8 append (python-class-qualname c) "'>"))
+        (python-str (m))))))
 
 (def python-repr-of
   (fn (_ v)
@@ -782,15 +801,24 @@
   (fn (_ o n0)
     (def n (%py-attr-name! n0))
     (if (%py-class-is o)
-      ; `del C.x`: the row leaves the class's own table; a builtin type
-      ; refuses, as in Python
+      ; a metaclass's __delattr__ takes `del C.x` first
+      (let ((h (%py-meta-dunder o "__delattr__")))
+        (if (null? h) (%py-class-del! o n) (%seq (h (python-str-of-x n)) ())))
+      (%py-delattr-rest o n))))
+; `del C.x`: the row leaves the class's own table; a builtin type refuses, as
+; in Python
+(def %py-class-del!
+  (fn (_ o n)
       (match
         ((%py-class-builtin? o) (%py-immutable-type! "delete" o n))
         ((null? (python-alist-find n (%py-class-methods o)))
           (Err raise (lit attribute)
             (Str8 append (Str8 append "type object '" (python-class-name o))
               (Str8 append "' has no attribute '" (Str8 append n "'"))) ()))
-        (#t (%seq (python-class-methods-set! o (%py-attr-drop (%py-class-methods o) n)) ())))
+        (#t (%seq (python-class-methods-set! o (%py-attr-drop (%py-class-methods o) n)) ())))))
+; `del obj.x` on anything but a class
+(def %py-delattr-rest
+  (fn (_ o n)
     (if (not (python-obj-is o))
       (match
         ((%py-mod-is o) (%py-mod-del! o n))
@@ -811,7 +839,7 @@
             (match
               ((%py-prop? d) (%py-prop-del d o n))
               ((%py-desc-delete? d) (%seq ((python-dunder d "__delete__") o) ()))
-              (#t (%py-obj-drop-attr! o n))))))))))
+              (#t (%py-obj-drop-attr! o n)))))))))
 (def %py-attr-drop
   (fn (self as n)
     (if (null? as) ()
@@ -915,6 +943,7 @@
                   ; %py-rev-index already walks from the end
                   (python-list-new (%py-rev-index g (- (l) 1) ()))))))))
       ((%py-range-is v) (%py-range-reversed v))
+      ((if (%py-class-is v) (%py-meta-has? v "__reversed__") #f) ((%py-meta-dunder v "__reversed__")))
       (#t (python-list-new (python-reverse (python-iter-elems v)))))))
 
 ; --- Sets --------------------------------------------------------------------

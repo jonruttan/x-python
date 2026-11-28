@@ -324,6 +324,8 @@
       ((python-obj-is v)
         (let ((m (python-dunder v "__len__")))
           (if (null? m) (%py-no-len v) (m))))
+      ; a class whose metaclass gives it a length, as Enum's does
+      ((if (%py-class-is v) (%py-meta-has? v "__len__") #f) ((%py-meta-dunder v "__len__")))
       ((python-arr-is v) (python-length (python-arr-el v)))
       ((python-mv-is v) (python-mv-len v))
       ((python-dq-is v) (python-length (python-dq-el v)))
@@ -366,6 +368,8 @@
       ((python-obj-is v)
         (let ((m (python-dunder v "__getitem__")))
           (if (null? m) (Err raise (lit type) "object is not subscriptable" ()) (m i))))
+      ; C[k] on a class whose metaclass defines __getitem__, as Enum's does
+      ((if (%py-class-is v) (%py-meta-has? v "__getitem__") #f) ((%py-meta-dunder v "__getitem__") i))
       ; a slice object indexes as the subscript it stands for, s[slice(1, 2)]
       ; as s[1:2]
       ((%py-sl-is i) (%py-slice v (%py-sl-start i) (%py-sl-stop i) (%py-sl-step i)))
@@ -687,6 +691,8 @@
     (match
       ((python-obj-is v)
         (if (null? who) (%py-obj-elems v) (%py-obj-elems v (first who))))
+      ; a class whose metaclass makes it iterable, as Enum's does
+      ((if (%py-class-is v) (%py-meta-has? v "__iter__") #f) (%py-iter-answer ((%py-meta-dunder v "__iter__"))))
       ((python-io-is v) (python-io-drain! v))
       ((python-arr-is v) (python-arr-el v))
       ((python-mv-is v) (python-mv-elems v))

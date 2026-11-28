@@ -212,8 +212,9 @@
   (fn (self cls)
     ((fn (go rows)
        (if (null? rows) ()
-         (if (if (Str8 =? (first (first rows)) "%ctor") #t
-               (Str8 =? (first (first rows)) "%final"))
+         (if (match ((Str8 =? (first (first rows)) "%ctor") #t)
+               ((Str8 =? (first (first rows)) "%meta") #t)
+               (#t (Str8 =? (first (first rows)) "%final")))
            (go (rest rows))
            ; __dict__ IS A DICT, so the names cross over: they are the
            ; platform's strings in the method table and strs once they are
@@ -270,6 +271,8 @@
       ; spec to notice.
       ((Str8 =? name "__name__") (python-str-of-x (python-class-name cls)))
       ((Str8 =? name "__bases__") (python-tuple-of-list (%py-class-bases cls)))
+      ; a class is an instance of its metaclass
+      ((Str8 =? name "__class__") (%py-meta-of cls))
       ((Str8 =? name "__dict__") (python-dict-new (%py-class-rows cls)))
       (#t (%py-class-walk cls name)))))
 
@@ -286,7 +289,12 @@
   (fn (_ cls name)
     (let ((m (%py-method-find cls name)))
       (if (null? m)
-          (%py-class-unbound cls name)
+          ; what the class's own walk lacks, its metaclass may have -- a
+          ; method there binds the class, a property computes from it
+          (let ((e (%py-meta-row cls name)))
+            (if (null? e)
+              (%py-class-unbound cls name)
+              (%py-meta-get (rest e) cls name)))
             ; FROM THE CLASS there is no instance to bind: a staticmethod
             ; is its function, a classmethod binds THIS class -- which is
             ; what makes `cls` the child in `Sub.method()` -- and a

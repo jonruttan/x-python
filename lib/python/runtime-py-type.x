@@ -353,6 +353,12 @@
 
 ; Python's truthiness, stated once: the empties and the zeros are false and
 ; everything else is true.  Objects and classes are unconditionally true.
+(def %py-class-truthy
+  (fn (_ v)
+    (match
+      ((%py-meta-has? v "__bool__") (%py-truthy ((%py-meta-dunder v "__bool__"))))
+      ((%py-meta-has? v "__len__") (not (= ((%py-meta-dunder v "__len__")) 0)))
+      (#t #t))))
 (def %py-truthy
   (fn (_ v)
     (match
@@ -369,6 +375,9 @@
       ((python-mv-is v) (< 0 (python-mv-len v)))
       ((python-dq-is v) (not (null? (python-dq-el v))))
       ((%py-range-is v) (not (= (%py-range-length v) 0)))
+      ; a class is true unless its metaclass says otherwise, by __bool__ or
+      ; __len__, as it would of an instance
+      ((%py-class-is v) (%py-class-truthy v))
       ; __bool__, then __len__, then the value a subclass of a builtin carries:
       ; an int subclass at 0 is false, as its int is
       ((python-obj-is v)
@@ -505,16 +514,39 @@
 ; dict it carries
 (def %py-type-new
   (fn (_ name bases attrs0)
-    (def attrs (python-native-of attrs0))
-    (match
-      ((not (python-str-is name)) (%py-type-new-refuse 1 "str" name))
-      ((not (python-tuple-is bases)) (%py-type-new-refuse 2 "tuple" bases))
-      ((not (python-dict? attrs)) (%py-type-new-refuse 3 "dict" attrs0))
-      (#t
-        (let ((bs (python-tuple-elems bases)))
-          (%py-mkclass (ps->x (python-str-cps name))
-            (if (null? bs) (list python-cls-object) bs)
-            (%py-class-rows-of (python-dict-entries attrs))))))))
+    (%py-type-new-as %py-cls-type (list name bases attrs0) ())))
+; type.__new__(mcls, name, bases, ns, **kwds): the class MCLS makes, from a
+; dict -- or a dict's subclass, an OrderedDict or a metaclass's own namespace
+; -- whose entries are its rows.  KWS are the class header's other keywords,
+; as (name . value) rows, for __init_subclass__.
+(def %py-type-new-as
+  (fn (_ mcls a kws)
+    (if (not (= (python-length a) 3))
+      (Err raise (lit type)
+        (Str8 append "type.__new__() takes exactly 3 arguments ("
+          (Str8 append (python-str (python-length a)) " given)"))
+        ())
+      (let ((name (first a)) (bases (first (rest a))) (attrs0 (first (rest (rest a)))))
+        (def attrs (python-native-of attrs0))
+        (match
+          ((not (python-str-is name)) (%py-type-new-refuse 1 "str" name))
+          ((not (python-tuple-is bases)) (%py-type-new-refuse 2 "tuple" bases))
+          ((not (python-dict? attrs)) (%py-type-new-refuse 3 "dict" attrs0))
+          (#t
+            (let ((bs (python-tuple-elems bases)))
+              (%py-type-make mcls (ps->x (python-str-cps name))
+                (if (null? bs) (list python-cls-object) bs)
+                (%py-class-rows-of (python-dict-entries attrs))
+                kws))))))))
+; a **kwargs dict as the (name . value) rows a keyword call carries
+(def %py-kws-of-dict
+  (fn (_ d)
+    (%py-kws-of-entries (python-dict-entries d))))
+(def %py-kws-of-entries
+  (fn (self es)
+    (if (null? es) ()
+      (pair (pair (%py-attr-name! (first (first es))) (rest (first es)))
+        (self (rest es))))))
 ; the class rows a dict's entries make: attribute names are the platform's
 (def %py-class-rows-of
   (fn (self es)
@@ -944,8 +976,33 @@
 (python-sweep!)
 (def python-cls-tuple
   (python-class-new "tuple" python-cls-object %py-tuple-methods "tuple"))
+; type's rows are what a metaclass the program writes inherits: __new__ makes
+; the class, __init__ accepts it, __call__ is the call every class answers,
+; and __setattr__, __delattr__ and __prepare__ are the defaults a metaclass
+; can reach with super().
 (def %py-cls-type
-  (python-class-new "type" python-cls-object (list (pair "%ctor" %py-type-ctor)) "type"))
+  (python-class-new "type" python-cls-object
+    (list (pair "%ctor" %py-type-ctor)
+      (pair "__new__"
+        (python-sig!
+          (fn (_ mcls . a)
+            (%py-type-new-as mcls (%py-args-strip-kw a) (%py-kws-of-dict (%py-kwargs-of a))))
+          "__new__" (list "mcls" "name" "bases" "ns") 4 #f "kwds" () #f))
+      (pair "__init__"
+        (python-sig! (fn (_ cls . a) ()) "__init__" (list "cls") 1 #t "kwds" () #t))
+      (pair "__call__"
+        (python-sig!
+          (fn (_ cls . a) (%py-type-call cls a))
+          "__call__" (list "cls") 1 #t "kwargs" () #t))
+      (pair "__setattr__"
+        (fn (_ cls n v) (%seq (%py-class-store! cls (%py-attr-name! n) v) ())))
+      (pair "__delattr__"
+        (fn (_ cls n) (%py-class-del! cls (%py-attr-name! n))))
+      (pair "__prepare__"
+        (python-desc-new (lit classmethod)
+          (python-sig! (fn (_ mcls . a) (python-dict-new ()))
+            "__prepare__" (list "mcls") 1 #t "kwds" () #t))))
+    "type"))
 
 ; The types a callable, a generator and a bound method answer to.  CPython
 ; separates a def from a builtin, and the seventh signature field is what
@@ -1214,7 +1271,7 @@
       ((python-obj-is v) (python-obj-class v))
       ((%py-mod-is v) %py-cls-module)
       ((%py-code-is v) %py-cls-code)
-      ((%py-class-is v) %py-cls-type)
+      ((%py-class-is v) (%py-meta-of v))
       ((%py-gen-is v) %py-cls-generator)
       ((%py-it-is v) (%py-it-class v))
       ((%py-bound-is v) %py-cls-method)

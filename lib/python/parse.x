@@ -3935,11 +3935,12 @@
 ; The body of every class header, whatever spelled its base: bind the current
 ; class (so `super()` inside a method knows where it stands), parse the block,
 ; and emit the one (set! NAME ...) of what __build_class__ answers for it
-; (python/runtime-flow.x, %py-class-build): the bases, evaluated first, and
-; the body as a function of them, which fills the namespace as it runs and
-; answers (%py-mkclass ...) over it.
+; (python/runtime-flow.x, %py-class-build): the bases and the header's
+; keywords, evaluated first, and the body as a function of them, which fills
+; the namespace as it runs and hands it to %py-class-finish, where the
+; metaclass makes the class.
 (def %py-class-of
-  (fn (_ n toks base)
+  (fn (_ n toks base kws)
     (let ((outer (first %py-current-class)))
       (%set-first! %py-current-class (%py-name->sym (%py-val n)))
       (let ((r (%py-class-block toks)))
@@ -3948,13 +3949,14 @@
         (%py-bound! (list (%py-name->sym (%py-val n))))
         (pair
           (list (lit set!) (%py-name->sym (%py-val n))
-            (list (lit %py-class-build) (lit %py-build-class) (%py-val n) base
-              (list (lit fn) (list (lit _) (lit %py-bases))
+            (list (lit %py-class-build) (lit %py-build-class) (%py-val n) base kws
+              (list (lit fn) (list (lit _) (lit %py-bases) (lit %py-ckws))
                 (list (lit let) (list (list (lit %py-crows) (list (lit pair) () ())))
                   (list (lit %seq)
                     (pair (lit do) (%py-append (first r) (list ())))
-                    (list (lit %py-mkclass) (%py-val n) (lit %py-bases)
-                      (list (lit python-reverse) (list (lit first) (lit %py-crows)))))))))
+                    (list (lit %py-class-finish) (%py-val n) (lit %py-bases)
+                      (list (lit python-reverse) (list (lit first) (lit %py-crows)))
+                      (lit %py-ckws)))))))
           (rest r))))))
 
 (def %py-class-stmt
@@ -3970,16 +3972,52 @@
             ; base can be any expression -- which is what Python says too.  One
             ; that turns out not to be a class is caught at %py-mkclass, where
             ; the message can say so.
-            (let ((es (%py-group-exprs (%py-group-of (first after)))))
-              (if (null? es)
-                ; `class C():` IS `class C:` -- empty parens are legal Python
-                ; and the corpus writes them; the base is object either way,
-                ; filled in when the class is made (python/runtime-flow.x,
-                ; %py-class-build), since __build_class__ is given the bases
-                ; as written.
-                (%py-class-of n (rest after) (list (lit list)))
-                (%py-class-of n (rest after) (pair (lit list) es))))
-            (%py-class-of n after (list (lit list)))))))))
+            ;
+            ; `class C():` IS `class C:` -- empty parens are legal Python and
+            ; the corpus writes them; the base is object either way, filled in
+            ; when the class is made (python/runtime-flow.x, %py-class-build),
+            ; since __build_class__ is given the bases as written.
+            ;
+            ; NAME=VALUE in the header is a keyword -- metaclass=, or one for
+            ; __init_subclass__ -- and `**d` spreads a dict of them, as in a
+            ; call; the rest are the bases.
+            (let ((parts (%py-comma-split (%py-group-of (first after)) () ())))
+              (%py-class-of n (rest after)
+                (pair (lit list) (%py-class-base-exprs parts))
+                (%py-class-kw-form parts)))
+            (%py-class-of n after (list (lit list)) (list (lit list)))))))))
+
+(def %py-class-base-exprs
+  (fn (self parts)
+    (match
+      ((null? parts) ())
+      ((%py-kw-part? (first parts)) (self (rest parts)))
+      ((%py-kwspread-part? (first parts)) (self (rest parts)))
+      (#t (pair (%py-expr-of (first parts)) (self (rest parts)))))))
+; the header's keywords as one form: (list (pair "name" value) ...), with any
+; `**d` merged on as a call merges it
+(def %py-class-kw-form
+  (fn (_ parts)
+    (def kws
+      (fn (self ps)
+        (match
+          ((null? ps) ())
+          ((%py-kw-part? (first ps))
+            (pair (list (lit pair) (%py-val (first (first ps)))
+                    (%py-plain-expr-of (rest (rest (first ps)))))
+              (self (rest ps))))
+          (#t (self (rest ps))))))
+    (def spreads
+      (fn (self ps)
+        (match
+          ((null? ps) ())
+          ((%py-kwspread-part? (first ps))
+            (pair (%py-expr-of (rest (first ps))) (self (rest ps))))
+          (#t (self (rest ps))))))
+    (let ((ks (kws parts)) (ss (spreads parts)))
+      (if (null? ss)
+        (pair (lit list) ks)
+        (list (lit %py-kw-spread) (pair (lit list) ks) (pair (lit list) ss))))))
 
 (python-sweep!)
 ; --- assignment targets ------------------------------------------------------
