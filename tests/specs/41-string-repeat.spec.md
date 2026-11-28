@@ -1,8 +1,8 @@
 Repetition and joining at a size (`python/bytes.x`, `python/runtime-seq.x`):
 str, bytes, bytearray, list and tuple times a count, str.join and bytes.join,
-and the padding methods, which repeat their fill.  Each copy used to go on the
-END of what was built, copying it again, so `'a' * 8000` took 32 million pairs
-and passed the guard.  Every expectation is a real CPython output.
+and the padding methods, which repeat their fill -- zfill among them.  Each
+copy used to go on the END of what was built, copying it again, so
+`'a' * 8000` took 32 million pairs and passed the guard.  Every expectation is a real CPython output.
 
 ## string repeat
 
@@ -21,4 +21,25 @@ and passed the guard.  Every expectation is a real CPython output.
 11999 ab,ab,ab b,ab
 15999 a-b-c  only
 12000 12000 ****x
+```
+
+### zfill pads with zeros after a sign, for str, bytes and bytearray
+
+```python
+(python-run "print('42'.zfill(5), '-42'.zfill(5), '+7'.zfill(4), '-'.zfill(3), repr(''.zfill(2)), 'abc'.zfill(2), '--1'.zfill(5))\nprint(repr('x'.zfill(True)), repr('x'.zfill(-3)), repr('x'.zfill(False)), len('9'.zfill(5000)))\nclass I(int):\n    pass\nprint('5'.zfill(I(3)), str.zfill('7', 3), ascii('\\xe9'.zfill(3)))\nprint(b'-9'.zfill(4), bytearray(b'+a').zfill(4), b'12'.zfill(1), type(bytearray(b'1').zfill(1)).__name__)\nb = bytearray(b'7')\nprint(b.zfill(3), b)\nfor f in (lambda: 'x'.zfill(2.0), lambda: 'x'.zfill(), lambda: 'x'.zfill('3'), lambda: 'x'.zfill(1, 2), lambda: b'x'.zfill(), lambda: bytearray(b'x').zfill(1, 2), lambda: b'5'.zfill(3.5)):\n    try:\n        f()\n    except TypeError as e:\n        print('TypeError', e)\n")
+```
+---
+```output
+00042 -0042 +007 -00 '00' abc -00-1
+'x' 'x' 'x' 5000
+005 007 '00\xe9'
+b'-009' bytearray(b'+00a') b'12' bytearray
+bytearray(b'007') bytearray(b'7')
+TypeError 'float' object cannot be interpreted as an integer
+TypeError str.zfill() takes exactly one argument (0 given)
+TypeError 'str' object cannot be interpreted as an integer
+TypeError str.zfill() takes exactly one argument (2 given)
+TypeError bytes.zfill() takes exactly one argument (0 given)
+TypeError bytearray.zfill() takes exactly one argument (2 given)
+TypeError 'float' object cannot be interpreted as an integer
 ```

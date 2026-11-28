@@ -291,6 +291,18 @@
   (fn (_ l w c)
     (let ((n (List length l))) (if (<= w n) l (%pb-cat (%pb-fill (- w n) c) l)))))
 
+; zfill: zeros on the left to width W, after a leading + or - when there is
+; one, so '-42' is '-0042' and not '00-42'.  Only the first is a sign:
+; '--1' is '-00-1'.
+(def %pb-zfill
+  (fn (_ l w)
+    (let ((n (List length l)))
+      (if (<= w n) l
+        (let ((pad (%pb-fill (- w n) 48)))
+          (if (if (null? l) #f (if (= (first l) 43) #t (= (first l) 45)))
+            (pair (first l) (%pb-cat pad (rest l)))
+            (%pb-cat pad l)))))))
+
 ; --- split, join, replace ----------------------------------------------------
 ;
 ; A nil separator splits on RUNS of whitespace and drops the empties, which

@@ -547,6 +547,8 @@
         (fn (_ . a) (python-str-new (%pb-ljust l (first a) (%py-s-fill a 1)))))
       ((Str8 =? name "rjust")
         (fn (_ . a) (python-str-new (%pb-rjust l (first a) (%py-s-fill a 1)))))
+      ((Str8 =? name "zfill")
+        (fn (_ . a) (python-str-new (%pb-zfill l (%py-zfill-width "str" a)))))
       ((Str8 =? name "expandtabs")
         (fn (_ . a) (python-str-new (%pb-expandtabs l (%py-s-opt a 0 8)))))
       ((Str8 =? name "isspace") (fn (_ . a) (%pb-isspace l)))
