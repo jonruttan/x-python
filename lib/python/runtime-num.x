@@ -1405,6 +1405,9 @@
       ((Str8 =? name "center") (fn (_ . a) (mk (%pb-center l (first a) (%py-b-fill a)))))
       ((Str8 =? name "ljust")  (fn (_ . a) (mk (%pb-ljust l (first a) (%py-b-fill a)))))
       ((Str8 =? name "rjust")  (fn (_ . a) (mk (%pb-rjust l (first a) (%py-b-fill a)))))
+      ((Str8 =? name "zfill")
+        (fn (_ . a)
+          (mk (%pb-zfill l (%py-zfill-width (if (python-barr-is v) "bytearray" "bytes") a)))))
       ((Str8 =? name "isspace") (fn (_ . a) (%pb-isspace l)))
       ((Str8 =? name "isalpha") (fn (_ . a) (%pb-isalpha l)))
       ((Str8 =? name "isdigit") (fn (_ . a) (%pb-isdigit l)))
@@ -1442,6 +1445,18 @@
     (if (null? a) ()
       (if (null? (first a)) () (%py-b-sep (first a))))))
 ; the pad byte, space unless one was given
+; zfill takes one argument, an int -- a bool or an int subclass as the int it
+; is -- and says which type's method it is when given another count.
+(def %py-zfill-width
+  (fn (_ cname a)
+    (if (if (null? a) #f (null? (rest a)))
+      (%py-range-int (first a))
+      (Err raise (lit type)
+        (Str8 append cname
+          (Str8 append ".zfill() takes exactly one argument ("
+            (Str8 append (python-str (python-length a)) " given)")))
+        ()))))
+
 (def %py-b-fill
   (fn (_ args)
     (let ((c (%py-b-opt args 1 ()))) (if (null? c) 32 (first c)))))
