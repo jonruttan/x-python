@@ -47,3 +47,33 @@ ValueError
 False True False False True False False True False False True False True True False
 ABC abc Hello World hELLO Abc
 ```
+
+### an empty needle where the bounds name no window, and at the very end
+
+```python
+(python-run "s = 'abc'; b = b'abc'; ba = bytearray(b'abc')\nprint(s.count('', 2, 1), s.count('', 5), s.count('', 3), s.count('', -10), s.count('', 1, -5))\nprint(b.count(b'', 2, 1), b.count(b'', 5), ba.count(b'', 4), b.count(b'', 3))\nprint(s.find('', 2, 1), s.rfind('', 2, 1), b.find(b'', 2, 1), b.find(b'', 5), b.rfind(b'', 5), s.find('', 5))\nprint(s.find('', 3), s.rfind('', -1), s.rfind('', 1, 2), s.find('c', -1), b.rfind(b'b', 0, 2))\nprint('ab'.count('ab', 0, 10**30), b'aaaa'.count(b'aa'), 'aaaa'.rfind('aa'), 'xaxa'.index('a', 2))\nprint('abc'.rfind(''), b'abc'.rfind(b''), 'abc'.rindex('', 1, 2), ''.rfind(''), bytearray(b'ab').rfind(b'', 0, 1))\nprint('abcabc'.count('bc', 2), 'abcabc'.count('bc', 1, 5), 'abcabc'.find('c', 3, 5), ba.find(99, 1))\ntry:\n    'abc'.index('', 2, 1)\nexcept ValueError as e:\n    print('ValueError', e)\ntry:\n    'abc'.find(5, 10)\nexcept TypeError:\n    print('TypeError')\n")
+```
+---
+```output
+0 0 1 4 0
+0 0 0 1
+-1 -1 -1 -1 -1 -1
+3 3 2 2 1
+1 2 2 3
+3 3 2 0 1
+1 1 -1 2
+ValueError substring not found
+TypeError
+```
+
+### count and find over a long string, which walk it once and copy nothing
+
+```python
+(python-run "s = 'ab' * 10000\nprint(len(s), s.count('ab'), s.count('a', 1), s.count('ab', 0, 19999))\nprint(s.find('x'), s.rfind('ab'), s.find('ba', 1000), 'x' in s, s.index('b', 19998))\nb = b'ab' * 10000\nprint(b.count(b'ab'), b.find(b'x'), b.rfind(b'a'), b.count(b'b', 10000))\n")
+```
+---
+```output
+20000 10000 9999 9999
+-1 19998 1001 False 19999
+10000 -1 19998 5000
+```

@@ -442,18 +442,10 @@
 ; answered 5 where CPython answers -1; only a start actually within the string
 ; can match.  A NEGATIVE start counts from the end, so it is normalised first
 ; and never trips this.  A non-empty needle was already right: its window is
-; empty there and the search fails on its own.
+; empty there and the search fails on its own.  The rule is %py-span's now,
+; which bytes and count share.
 (def %py-s-search
-  (fn (_ l a rev)
-    (let ((len (pb-len l)))
-      (let ((raw (python-boolnorm (%py-s-opt a 1 0))))
-        (if (> (if (< raw 0) (+ len raw) raw) len)
-          (- 0 1)
-          (let ((s (%py-s-start l a 1)))
-            (let ((e (%py-s-end l a 2)))
-              (let ((w (%pb-sub l s (- e s))) (n (%py-s-cps (first a) "sub")))
-                (let ((r (if rev (%pb-rfind w n) (%pb-find w n))))
-                  (if (< r 0) r (+ r s)))))))))))
+  (fn (_ l a rev) (%py-search-in l a (%py-s-cps (first a) "sub") rev)))
 (def %py-s-index
   (fn (_ i) (if (< i 0) (Err raise (lit value) "substring not found" ()) i)))
 
@@ -532,9 +524,7 @@
       ((Str8 =? name "index")  (fn (_ . a) (%py-s-index (%py-s-search l a #f))))
       ((Str8 =? name "rindex") (fn (_ . a) (%py-s-index (%py-s-search l a #t))))
       ((Str8 =? name "count")
-        (fn (_ . a)
-          (let ((s (%py-s-start l a 1)))
-            (%pb-count (%pb-sub l s (- (%py-s-end l a 2) s)) (%py-s-cps (first a) "count") 0))))
+        (fn (_ . a) (%py-count-in l a (%py-s-cps (first a) "count"))))
       ((Str8 =? name "startswith") (fn (_ . a) (%py-s-affix l a "startswith" %pb-starts?)))
       ((Str8 =? name "endswith") (fn (_ . a) (%py-s-affix l a "endswith" %pb-ends?)))
       ((Str8 =? name "partition")

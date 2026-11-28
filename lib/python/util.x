@@ -56,7 +56,7 @@
 ; mark it sets is never in an image, and the writer's child, which loads
 ; from source, sweeps like any other source boot.
 (module python/core)
-(import x/core/doors heap-collect int+ int- int< int* int/ str-byte-len)
+(import x/core/doors heap-collect int+ int- int< int= int* int/ str-byte-len)
 (def %py-from-image (pair () ()))
 (set! %image-recache-hooks
   (pair (fn (_) (%set-first! %py-from-image #t)) %image-recache-hooks))
@@ -149,9 +149,18 @@
 ; both names below -- and it is worth having spelled out, because
 ; `(%py-append (python-reverse xs) acc)` is `(python-rev-onto xs acc)` without the
 ; intermediate list.
+;
+; THE LIST WALKS ARE `match` OVER `eq?`, not `if` over `null?`.  Per element, on
+; 10,000, counted with (Heap count): a find written `if`/`null?`/`=`/`+` made
+; 157 objects, the same `if` over eq? and the doors 74, and a `match` over them
+; 24 -- an `if` costs some 17 objects an evaluation where a `match` costs none
+; (x-lang lib/x/core/arithmetic.x), and null? is a call where eq? is the prim.
+; A builtin's walk runs inside one Python call, which no collect tick reaches,
+; so all of that is held until it returns: s.count on 100,000 characters held
+; some 3 GB.
 (def python-rev-onto
   (fn (self xs acc)
-    (if (null? xs) acc (self (rest xs) (pair (first xs) acc)))))
+    (match ((eq? xs ()) acc) (#t (self (rest xs) (pair (first xs) acc))))))
 
 (def python-reverse (fn (_ xs) (python-rev-onto xs ())))
 
@@ -164,10 +173,14 @@
 (def python-fx- int-)
 (def python-fx< int<)
 (def %py-fx* int*)
+; Equality of two code points or two bytes: each is a word int the carrier
+; made -- a str's code points, a bytes' validated values -- never a program's
+; int, which may be a bigint.
+(def %py-fx= int=)
 
 (def %py-count-from
   (fn (self xs n)
-    (if (null? xs) n (self (rest xs) (%py-fx+ n 1)))))
+    (match ((eq? xs ()) n) (#t (self (rest xs) (%py-fx+ n 1))))))
 
 (def python-length (fn (_ xs) (%py-count-from xs 0)))
 
