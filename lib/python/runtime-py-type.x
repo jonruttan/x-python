@@ -724,15 +724,89 @@
         (go 0 0)))
     "bit_count" (list "self") 1 #f))
 
+; int's arithmetic, as the methods a subclass of int inherits.  A plain int
+; never reaches these -- the operators take machine numbers directly -- but an
+; instance of `class C(int)` is an object carrying its int, and the operators
+; ask an object's class.  Each row works on the value the instance carries,
+; and answers NotImplemented for an operand that is no number, so the other
+; side's reflected method is asked and the refusal names the subclass.  The
+; answer is a plain int, as CPython's is.
+(def %py-int-intlike?
+  (fn (_ v) (if (python-num? v) (eq? (python-num-py-type (python-boolnorm v)) (lit int)) #f)))
+(def %py-int-op
+  (fn (_ op ok? flip)
+    (fn (_ self o)
+      (let ((b (python-native-of o)))
+        (if (ok? b)
+          (if flip (op b (python-native-of self)) (op (python-native-of self) b))
+          %py-NotImplemented)))))
+(def %py-int-num-op (fn (_ op flip) (%py-int-op op python-num? flip)))
+(def %py-int-bit-op (fn (_ op flip) (%py-int-op op %py-int-intlike? flip)))
+(def %py-int-un-op (fn (_ op) (fn (_ self) (op (python-native-of self)))))
+(def %py-int-arith-rows
+  (list
+    (pair "__add__"       (%py-int-num-op python-add #f))
+    (pair "__radd__"      (%py-int-num-op python-add #t))
+    (pair "__sub__"       (%py-int-num-op python-sub #f))
+    (pair "__rsub__"      (%py-int-num-op python-sub #t))
+    (pair "__mul__"       (%py-int-num-op python-mul #f))
+    (pair "__rmul__"      (%py-int-num-op python-mul #t))
+    (pair "__truediv__"   (%py-int-num-op python-div #f))
+    (pair "__rtruediv__"  (%py-int-num-op python-div #t))
+    (pair "__floordiv__"  (%py-int-num-op python-floordiv #f))
+    (pair "__rfloordiv__" (%py-int-num-op python-floordiv #t))
+    (pair "__mod__"       (%py-int-num-op python-mod #f))
+    (pair "__rmod__"      (%py-int-num-op python-mod #t))
+    (pair "__divmod__"    (%py-int-num-op %py-divmod #f))
+    (pair "__rdivmod__"   (%py-int-num-op %py-divmod #t))
+    (pair "__pow__"       (%py-int-num-op %py-pow #f))
+    (pair "__rpow__"      (%py-int-num-op %py-pow #t))
+    (pair "__lshift__"    (%py-int-bit-op %py-lshift #f))
+    (pair "__rlshift__"   (%py-int-bit-op %py-lshift #t))
+    (pair "__rshift__"    (%py-int-bit-op %py-rshift #f))
+    (pair "__rrshift__"   (%py-int-bit-op %py-rshift #t))
+    (pair "__and__"       (%py-int-bit-op %py-bitand #f))
+    (pair "__rand__"      (%py-int-bit-op %py-bitand #t))
+    (pair "__or__"        (%py-int-bit-op %py-bitor #f))
+    (pair "__ror__"       (%py-int-bit-op %py-bitor #t))
+    (pair "__xor__"       (%py-int-bit-op %py-bitxor #f))
+    (pair "__rxor__"      (%py-int-bit-op %py-bitxor #t))
+    (pair "__neg__"       (%py-int-un-op %py-neg))
+    (pair "__pos__"       (%py-int-un-op %py-pos))
+    (pair "__invert__"    (%py-int-un-op %py-invert))
+    (pair "__abs__"       (%py-int-un-op %py-abs-num))
+    (pair "__eq__"        (%py-int-num-op python-eq #f))
+    (pair "__lt__"        (%py-int-num-op python-lt #f))
+    (pair "__gt__"        (%py-int-num-op python-gt #f))
+    (pair "__le__"        (%py-int-num-op python-le #f))
+    (pair "__ge__"        (%py-int-num-op python-ge #f))
+    ; what int(), float(), an index, bool() and hash() read off an instance
+    (pair "__int__"       (%py-int-un-op python-boolnorm))
+    (pair "__index__"     (%py-int-un-op python-boolnorm))
+    (pair "__float__"     (%py-int-un-op %py-float-ctor))
+    (pair "__bool__"      (%py-int-un-op (fn (_ n) (not (= (python-boolnorm n) 0)))))
+    (pair "__hash__"      (%py-int-un-op %py-hash))
+    ; an int as the rational and the complex number it also is
+    (pair "real"          (python-desc-new (lit property) (%py-int-un-op python-boolnorm)))
+    (pair "imag"          (python-desc-new (lit property) (fn (_ self) 0)))
+    (pair "numerator"     (python-desc-new (lit property) (%py-int-un-op python-boolnorm)))
+    (pair "denominator"   (python-desc-new (lit property) (fn (_ self) 1)))
+    (pair "conjugate"     (python-sig! (%py-int-un-op python-boolnorm) "conjugate" (list "self") 1 #f))
+    (pair "as_integer_ratio"
+      (python-sig! (fn (_ self) (python-tuple-new (list (python-boolnorm (python-native-of self)) 1)))
+        "as_integer_ratio" (list "self") 1 #f))
+    (pair "is_integer"    (python-sig! (fn (_ self) #t) "is_integer" (list "self") 1 #f))))
+
 (def %py-cls-int
   (python-class-new "int" python-cls-object
-    (list (pair "%ctor" %py-int-ctor)
-          (pair "to_bytes" %py-int-to-bytes)
-          (pair "bit_length" %py-int-bit-length)
-          (pair "bit_count" %py-int-bit-count)
-          ; a classmethod, as in Python: int.from_bytes and (5).from_bytes
-          ; both bind the class
-          (pair "from_bytes" (python-desc-new (lit classmethod) %py-int-from-bytes)))
+    (pair (pair "%ctor" %py-int-ctor)
+      (pair (pair "to_bytes" %py-int-to-bytes)
+        (pair (pair "bit_length" %py-int-bit-length)
+          (pair (pair "bit_count" %py-int-bit-count)
+            ; a classmethod, as in Python: int.from_bytes and (5).from_bytes
+            ; both bind the class
+            (pair (pair "from_bytes" (python-desc-new (lit classmethod) %py-int-from-bytes))
+              %py-int-arith-rows)))))
     "int"))
 
 ; An int's attribute is a method of the int class bound to the value -- a
@@ -745,9 +819,10 @@
           (Err raise (lit attribute)
             (Str8 append "'int' object has no attribute '" (Str8 append name "'")) ()))
         ((%py-desc-is m)
-          (if (eq? (%py-desc-py-type m) (lit classmethod))
-            (%py-bound-new (%py-desc-fn m) %py-cls-int)
-            (%py-desc-fn m)))
+          (match
+            ((eq? (%py-desc-py-type m) (lit classmethod)) (%py-bound-new (%py-desc-fn m) %py-cls-int))
+            ((eq? (%py-desc-py-type m) (lit property)) ((%py-desc-fn m) v))
+            (#t (%py-desc-fn m))))
         (#t (%py-bound-new m v))))))
 (def %py-cls-bool
   (python-class-new "bool" %py-cls-int

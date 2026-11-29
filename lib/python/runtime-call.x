@@ -676,7 +676,8 @@
 ; the bigint path are stated once.  The SIGN GOES BEFORE THE PREFIX:
 ; bin(-15) is -0b1111, not 0b-1111.
 (def %py-based-str
-  (fn (_ v base pfx)
+  (fn (_ v0 base pfx)
+    (def v (%py-index-of v0))
     (if (not (eq? (python-num-py-type (python-boolnorm v)) (lit int)))
       (Err raise (lit type) "an integer is required" ())
       (let ((m (%py-fmt-base (python-boolnorm v) base #f)))
@@ -693,9 +694,12 @@
 
 (def %py-divmod
   (fn (_ a b)
-    (if (if (python-num? a) (python-num? b) #f)
-      (python-tuple-new (list (python-floordiv a b) (python-mod a b)))
-      (%py-op-refuse "divmod()" a b))))
+    (match
+      ((if (python-num? a) (python-num? b) #f)
+        (python-tuple-new (list (python-floordiv a b) (python-mod a b))))
+      ((if (python-obj-is a) #t (python-obj-is b))
+        (%py-binop a b "__divmod__" "__rdivmod__" "divmod()"))
+      (#t (%py-op-refuse "divmod()" a b)))))
 
 ; A CLOSURE HAS NO PREDICATE, so its type handle is taken from one built
 ; here and compared -- the same trick the arithmetic seams use for float.
