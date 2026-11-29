@@ -207,7 +207,7 @@
         (Err raise (lit type) "can't concat bytes to non-bytes" ()))
       ((python-str-is a)
         (if (python-str-is b)
-          (python-str-new (%pb-cat (python-str-cps a) (python-str-cps b)))
+          (%py-text-cat a b)
           (%py-concat-refuse "str" b)))
       ((python-str-is b) (%py-op-refuse "+" a b))
       ; Bools are ints here too: 1j + True.

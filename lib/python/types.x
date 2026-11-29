@@ -561,15 +561,63 @@
 (def %py-text ())
 (def python-str-new (fn (_ cps) (make-instance %py-text cps)))
 (def python-str-is (fn (_ v) (type? v %py-text)))
-(def python-str-cps (fn (_ v) (first v)))
+
+; A CONCATENATION IS KEPT AS A NODE until something reads it.  `s += c` used to
+; copy all of s into the new str, so a loop of N of them made some 16 N^2
+; objects, measured at 32 a code point a step: 4,000 steps held 42M objects
+; (413K of them live) and passed 4.6 GB, and 8,000 met the 6 GB guard.  Now
+; the payload of a sum is a node, (%py-rope-tag . (left . right)) with each
+; side the payload of an operand, so a + costs two pairs whatever the lengths,
+; and the str is made flat the first time python-str-cps reads it.
+;   READING FLATTENS IN PLACE: the node's own pair becomes the head of the
+; flat list, so every str and node that shares it now shares the flat list,
+; and nothing is flattened twice.  Only a node is ever written -- a code point
+; list is shared between strs as tails all over the runtime, and is never
+; touched -- and a node is made only by %py-text-cat, below.
+;   NEITHER SIDE IS FORCED at the +, so building on either end is linear: s +=
+; c makes a node over s, and s = c + s a node under it.  The walk keeps the
+; nodes it has yet to place on a list, the right one on top, so a node a
+; million deep is a list a million long, not a million frames.  Each leaf is
+; copied on to the front of what is placed, but the last one is the tail as
+; it stands.  Neither side is ever empty: a sum with an empty side is the
+; other side's payload, shared.
+(def %py-rope-tag (lit py-rope))
+(def %py-rope-walk
+  (fn (self todo acc)
+    (match
+      ((eq? todo ()) acc)
+      ((eq? (first (first todo)) %py-rope-tag)
+        (self (pair (rest (rest (first todo))) (pair (first (rest (first todo))) (rest todo))) acc))
+      ((eq? acc ()) (self (rest todo) (first todo)))
+      (#t (self (rest todo) (python-rev-onto (python-reverse (first todo)) acc))))))
+(def %py-text-flat!
+  (fn (_ p)
+    (let ((flat (%py-rope-walk (list p) ())))
+      (%set-first! p (first flat))
+      (%set-rest! p (rest flat))
+      p)))
+(def %py-text-payload
+  (fn (_ p)
+    (match
+      ((eq? p ()) p)
+      ((eq? (first p) %py-rope-tag) (%py-text-flat! p))
+      (#t p))))
+(def python-str-cps (fn (_ v) (%py-text-payload (first v))))
+(def %py-text-cat
+  (fn (_ a b)
+    (python-str-new
+      (match
+        ((eq? (first a) ()) (first b))
+        ((eq? (first b) ()) (first a))
+        (#t (pair %py-rope-tag (pair (first a) (first b))))))))
 (def python-str-of-x (fn (_ s) (make-instance %py-text (%ps-of-x s))))
 (set! %py-text
   (make-type
     "PY-STR"
     (list
       (pair (lit write)
-        (fn (_ self) (python-str-display (first self))))
-      (pair (lit length) (fn (_ self) (List length (first self)))))))
+        (fn (_ self) (python-str-display (python-str-cps self))))
+      (pair (lit length) (fn (_ self) (python-length (python-str-cps self)))))))
 
 ; --- PY-BOUND ----------------------------------------------------------------
 ; A bound method as a program sees it: the function and the receiver, called
