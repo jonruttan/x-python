@@ -300,14 +300,19 @@
             ; what makes `cls` the child in `Sub.method()` -- and a
             ; property stays the descriptor, since `C.v` in Python is the
             ; property object, not a value it has no instance to compute.
-            (if (%py-desc-is m)
-              (let ((f (%py-desc-fn m)) (k (%py-desc-py-type m)))
-                (if (eq? k (lit static))
-                  f
-                  (if (eq? k (lit classmethod))
-                    (%py-bound-new f cls)
-                    m)))
-              m)))))
+            ;
+            ; A descriptor the PROGRAM wrote is asked, as Python asks it:
+            ; __get__(None, cls), so one that answers itself for a class
+            ; still can, and one that computes from the class does.
+            (match
+              ((%py-desc-is m)
+                (let ((f (%py-desc-fn m)) (k (%py-desc-py-type m)))
+                  (match
+                    ((eq? k (lit static)) f)
+                    ((eq? k (lit classmethod)) (%py-bound-new f cls))
+                    (#t m))))
+              ((%py-desc-get? m) ((python-dunder m "__get__") () cls))
+              (#t m))))))
 
 (python-sweep!)
 ; What a builtin type offers beyond the methods on its class object: the
@@ -592,7 +597,7 @@
 
 (def %py-chr
   (fn (_ n0)
-    (def n (python-boolnorm n0))
+    (def n (python-boolnorm (%py-index-of n0)))
     (match
       ((not (eq? (python-num-py-type n) (lit int)))
         (Err raise (lit type) "an integer is required" ()))
@@ -720,9 +725,13 @@
 
 (def %py-format-spec
   (fn (_ v spec)
-    (if (Str8 =? spec "")
-      (python-str v)
-      (do
+    (match
+      ((Str8 =? spec "") (python-str v))
+      ; an instance of a class over int or float formats the number it
+      ; carries, as int.__format__ and float.__format__ do
+      ((if (python-obj-is v) (python-num? (python-obj-native v)) #f)
+        (%py-format-spec (python-obj-native v) spec))
+      (#t (do
         (def ps (%py-spec-parse spec))
         (def fill (List ref 0 ps))
         (def align (List ref 1 ps))
@@ -905,7 +914,7 @@
                   (Str8 append "Unknown format code '"
                     (Str8 append type
                       (Str8 append "' for object of type '"
-                        (Str8 append (if (eq? py-type (lit int)) "int" "float") "'")))) ())))))))))
+                        (Str8 append (if (eq? py-type (lit int)) "int" "float") "'")))) ()))))))))))
 
 (python-sweep!)
 ; Digits grouped by k from the right with sep.

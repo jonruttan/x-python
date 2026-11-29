@@ -346,9 +346,17 @@
 ; A SEQUENCE'S INDEX IS AN INTEGER, and a bool is one: True indexes 1, as in
 ; Python.  Anything else is refused in the sequence's own words -- CPython says
 ; "string indices" for a str and "byte indices" for bytes, and names the rest.
+; What an object's __index__ answers, or the value itself: an int subclass's
+; instance, or any class with __index__, stands wherever an int index does.
+(def %py-index-of
+  (fn (_ v)
+    (if (python-obj-is v)
+      (let ((m (python-dunder v "__index__")))
+        (if (null? m) v (python-boolnorm (m))))
+      v)))
 (def %py-seq-index
   (fn (_ i what)
-    (let ((k (python-boolnorm i)))
+    (let ((k (python-boolnorm (%py-index-of i))))
       (if (eq? (python-num-py-type k) (lit int))
         k
         (Err raise (lit type)

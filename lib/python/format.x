@@ -421,7 +421,7 @@
       ((if (= conv 111) #t (if (= conv 120) #t (= conv 88)))
         (do
           (def b (if (= conv 111) 8 16))
-          (def m (%py-fmt-base v b (= conv 88)))
+          (def m (%py-fmt-base (%py-index-of v) b (= conv 88)))
           (def pfx
             (if alt
               (if (= conv 111) "0o" (if (= conv 88) "0X" "0x"))

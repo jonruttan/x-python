@@ -85,15 +85,49 @@
         (if (null? m) %py-NotImplemented (m y)))
       %py-NotImplemented)))
 
+; The plain operation each dunder stands for, which a plain number on the
+; left of an int subclass's instance answers with: 1.5 + C(2) is float's add.
+; The plain operation each dunder stands for, which a plain number on the
+; left of an int subclass's instance answers with: 1.5 + C(2) is float's add.
+; Each is reached by name when called, since most are defined below.
+(def %py-binop-plain
+  (list (pair "__add__" (fn (_ x y) (python-add x y)))
+        (pair "__sub__" (fn (_ x y) (python-sub x y)))
+        (pair "__mul__" (fn (_ x y) (python-mul x y)))
+        (pair "__truediv__" (fn (_ x y) (python-div x y)))
+        (pair "__floordiv__" (fn (_ x y) (python-floordiv x y)))
+        (pair "__mod__" (fn (_ x y) (python-mod x y)))
+        (pair "__pow__" (fn (_ x y) (%py-pow x y)))
+        (pair "__divmod__" (fn (_ x y) (%py-divmod x y)))
+        (pair "__lshift__" (fn (_ x y) (%py-lshift x y)))
+        (pair "__rshift__" (fn (_ x y) (%py-rshift x y)))
+        (pair "__and__" (fn (_ x y) (%py-bitand x y)))
+        (pair "__or__" (fn (_ x y) (%py-bitor x y)))
+        (pair "__xor__" (fn (_ x y) (%py-bitxor x y)))))
+; Is A a plain number whose own method goes first against the object B?
+; Python asks the right operand's reflected method first only when its class
+; derives from the left's type; a number beside an object carrying a number
+; otherwise answers for itself.
+(def %py-num-first?
+  (fn (_ a b)
+    (match
+      ((python-obj-is a) #f)
+      ((not (python-obj-is b)) #f)
+      ((not (python-num? a)) #f)
+      ((not (python-num? (python-obj-native b))) #f)
+      (#t (not (python-subclass? (python-obj-class b) (python-type-of a)))))))
 (def %py-binop
   (fn (_ a b name rname opname)
-    (let ((r1 (%py-side a b name)))
+    (let ((plain (if (%py-num-first? a b) (python-alist-find name %py-binop-plain) ())))
+    (let ((r1 (if (not (null? plain))
+                ((rest plain) a (python-obj-native b))
+                (%py-side a b name))))
       (if (not (eq? r1 %py-NotImplemented))
         r1
         (let ((r2 (%py-side b a rname)))
           (if (not (eq? r2 %py-NotImplemented))
             r2
-            (%py-op-refuse opname a b)))))))
+            (%py-op-refuse opname a b))))))))
 
 ; augmented + on a list is list.extend, which takes any iterable -- while
 ; plain + demands a list.  Python draws that line and the corpus tests it.
@@ -272,7 +306,7 @@
 ; CPython's words.
 (def %py-repeat-count
   (fn (_ k)
-    (let ((n (python-boolnorm k)))
+    (let ((n (python-boolnorm (%py-index-of k))))
       (if (eq? (python-num-py-type n) (lit int))
         n
         (Err raise (lit type)
@@ -397,12 +431,36 @@
       (%py-binop a b "__matmul__" "__rmatmul__" "@")
       (%py-op-refuse "@" a b))))
 
+; * with an object on one side.  Its __mul__ or __rmul__ answers first; when
+; neither does and the other side is a sequence, the object is a repeat count
+; -- 'ab' * n for an int subclass's n -- read through __index__.
+(def %py-seq-operand?
+  (fn (_ v)
+    (match
+      ((python-obj-is v) #f)
+      ((python-str-is v) #t)
+      ((python-list? v) #t)
+      ((python-tuple-is v) #t)
+      ((python-bytes-is v) #t)
+      (#t (python-dq-is v)))))
+(def %py-mul-obj
+  (fn (_ a b)
+    (if (if (%py-seq-operand? a) #t (%py-seq-operand? b))
+      (let ((r1 (%py-side a b "__mul__")))
+        (if (not (eq? r1 %py-NotImplemented))
+          r1
+          (let ((r2 (%py-side b a "__rmul__")))
+            (match
+              ((not (eq? r2 %py-NotImplemented)) r2)
+              ((%py-seq-operand? a) (python-mul a (%py-repeat-count b)))
+              (#t (python-mul (%py-repeat-count a) b))))))
+      (%py-binop a b "__mul__" "__rmul__" "*"))))
+
 (def python-mul
   (fn (_ a b)
     (match
       ((%py-plain-nums? a b) (* a b))
-      ((if (python-obj-is a) #t (python-obj-is b))
-        (%py-binop a b "__mul__" "__rmul__" "*"))
+      ((if (python-obj-is a) #t (python-obj-is b)) (%py-mul-obj a b))
       ((python-dq-is a) (python-dq-repeat a b))
       ((python-dq-is b) (python-dq-repeat b a))
       ((python-list? a)
@@ -1029,7 +1087,22 @@
         (Err raise (lit overflow) "cannot convert float infinity to integer" ()))
       (#t (Err raise (lit value) "cannot convert float NaN to integer" ())))))
 
+; round() on an object: its own __round__ answers, and otherwise an instance
+; of a class over int or float rounds the number it carries.
 (def %py-round
+  (fn (_ . a)
+    (match
+      ((if (null? a) #f (python-obj-is (first a)))
+        (let ((m (python-dunder (first a) "__round__")))
+          (match
+            ((not (null? m)) (apply m (rest a)))
+            ((python-num? (python-obj-native (first a)))
+              (apply %py-round-num (pair (python-obj-native (first a)) (rest a))))
+            (#t (Err raise (lit type)
+                  (Str8 append "type " (Str8 append (python-class-name (python-obj-class (first a)))
+                    " doesn't define __round__ method")) ())))))
+      (#t (apply %py-round-num a)))))
+(def %py-round-num
   (fn (_ . a)
     (if (null? a)
       (Err raise (lit type) "round() missing required argument 'number' (pos 1)" ())
