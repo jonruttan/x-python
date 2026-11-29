@@ -56,3 +56,16 @@ global class global ('closure', 'closure!')
 in body deco
 global global deco:m 5 2 [2, 4]
 ```
+
+### a class body holds a class: plain, decorated, one line, read by the body and its methods
+
+```python
+(python-run "def deco75(c):\n    c.tagged = True\n    return c\n\nclass A75:\n    \"\"\"outer\"\"\"\n    class B75:\n        y = 2\n        def f(self):\n            return \"B75.f\"\n    @deco75\n    class C75(B75):\n        z = 4\n    class D75: pass\n    w = B75.y + 1\n    def make(self):\n        return self.B75().f()\n\nprint(A75.B75.y, A75.w, A75.C75.z, A75.C75.y, A75.C75.tagged, A75().make())\nprint(A75.B75.__name__, A75.D75.__name__)\nprint(sorted(k for k in vars(A75) if not k.startswith(\"__\")))\nx75 = 10\nclass E75:\n    x75 = 1\n    class F75:\n        g = [x75]\nprint(E75.F75.g)\n")
+```
+---
+```output
+2 3 4 2 True B75.f
+B75 D75
+['B75', 'C75', 'D75', 'make', 'w']
+[10]
+```
