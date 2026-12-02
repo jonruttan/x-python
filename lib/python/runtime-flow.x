@@ -1915,6 +1915,14 @@
       (if (null? e)
         (%set-first! rows (pair (pair name v) (first rows)))
         (%set-rest! e v)))))
+; An annotated NAME in a class body (python/parse.x, %py-annotations): ANN
+; under NAME in the body's __annotations__, a dict made at the first one.
+(def %py-ann-put!
+  (fn (_ rows name ann)
+    (let ((e (python-alist-find "__annotations__" (first rows))))
+      (let ((d (if (null? e) (python-dict-new ()) (rest e))))
+        (if (null? e) (%py-crow-put! rows "__annotations__" d) ())
+        (%py-setindex d (python-str-of-x name) ann)))))
 (def %py-cread
   (fn (_ rows name outer)
     (let ((e (python-alist-find name (first rows))))
