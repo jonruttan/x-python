@@ -1390,6 +1390,23 @@
         (let ((n (python-length els)))
           (if (if (>= n 2) (if (<= n 5) (< i n) #f) #f) (List ref i els) ()))))))
 
+; SystemExit's code is its argument, as CPython reads it: None with none,
+; the one argument with one, and the args tuple with more -- what sys.exit(n)
+; and a caller catching SystemExit read back.
+(python-class-methods-set! python-exc-SystemExit
+  (list
+    (pair "code"
+      (%py-property
+        (fn (_ self)
+          (let ((a (python-alist-find "args" (python-obj-attrs self))))
+            (if (null? a)
+              ()
+              (let ((els (python-tuple-elems (rest a))))
+                (match
+                  ((null? els) ())
+                  ((null? (rest els)) (first els))
+                  (#t (rest a)))))))))))
+
 (python-class-methods-set! %py-exc-StopIteration
   (list
     (pair "value"
