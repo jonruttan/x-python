@@ -125,22 +125,32 @@
 ; off, past the end of a 1,000-line module's parse, which then never
 ; collected.  Growing by at most four a count still reaches any interval in
 ; a few counts.
+; A COUNT THAT COLLECTS PACES TOO, from what the heap grew over the interval
+; that overshot and what the collect left to the new mark.  It used to put
+; the old interval back, and an interval too long for the work stayed too
+; long: one set while the rate was low -- the parse's ticks, or the first
+; steps of a loop whose steps grow -- had every later count land past the
+; mark.  Measured on v0.67.0, 3,000 steps of `l = l + [i]`: an interval
+; of 927 ticks set at tick 393 held to the end, and the counts that
+; collected found 13.4M, 30.5M and 48.5M objects against a mark of 3.4M;
+; 3,000 steps of a copy of fixed size found 8.6M at every count.
 (def %py-gc-pace!
-  (fn (_ n every)
-    (let ((grew (int- n (first %py-gc-last))) (left (int- (first %py-gc-next) n)))
-      (let ((e (if (int< grew 1) (int* every 2) (int/ (int* every left) (int* grew 2))))
-            (most (int* every 4)))
-        (let ((e (if (int< most e) most e)))
-          (%set-first! %py-gc-every (if (int< e 16) 16 (if (int< 1048576 e) 1048576 e))))))))
+  (fn (_ grew left every)
+    (let ((e (if (int< grew 1) (int* every 2) (int/ (int* every left) (int* grew 2))))
+          (most (int* every 4)))
+      (let ((e (if (int< most e) most e)))
+        (%set-first! %py-gc-every (if (int< e 16) 16 (if (int< 1048576 e) 1048576 e)))))))
 (def %py-gc-check!
   (fn (_)
     (let ((every (first %py-gc-every)) (n (%py-heap-count)))
       (%set-first! %py-gc-ticks 0)
       (if (int< (first %py-gc-next) 1)
         (do (%set-first! %py-gc-next (int+ n %py-gc-step)) (%set-first! %py-gc-last n))
-        (if (int< n (first %py-gc-next))
-          (do (%py-gc-pace! n every) (%set-first! %py-gc-last n))
-          (do (python-gc-now!) (%set-first! %py-gc-every every)))))))
+        (let ((grew (int- n (first %py-gc-last))))
+          (if (int< n (first %py-gc-next))
+            (do (%py-gc-pace! grew (int- (first %py-gc-next) n) every) (%set-first! %py-gc-last n))
+            (do (python-gc-now!)
+              (%py-gc-pace! grew (int- (first %py-gc-next) (first %py-gc-last)) every))))))))
 (def python-gc-ticks!
   (fn (_ k)
     (let ((t (int+ (first %py-gc-ticks) k)))
