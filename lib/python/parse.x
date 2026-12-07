@@ -2327,14 +2327,46 @@
 ; --- variable annotations ------------------------------------------------------
 ; `x: int = 1` is the assignment `x = 1`, and `x: int` alone binds nothing --
 ; but in a function it makes x the function's own, unbound until assigned, so
-; a read is the UnboundLocalError CPython's is.  The annotation is not kept:
-; there is no __annotations__ here.  The rewrite is on the tokens, ahead of
+; a read is the UnboundLocalError CPython's is.  In a class body an annotated
+; NAME is also kept: the statement is preceded by (tok-kw "%annotate") NAME
+; ANN..., which the class body compiles to a row of its __annotations__
+; (python/runtime-flow.x, %py-ann-put!), so the class has the dict, in the
+; order its body wrote them.  The annotation is evaluated there and then,
+; where CPython 3.14 defers it until it is read.
+; Elsewhere the annotation is not kept.  The rewrite is on the tokens, ahead of
 ; every scan that reads them, so each sees the plain assignment.  A bare
 ; annotation in a function becomes (tok-kw "%local") NAME, a statement no
 ; source can spell, which binds NAME as an assignment target does and
 ; compiles to nothing (%py-stmt); anywhere else it becomes `pass`.  A bare
 ; annotation of an attribute or a subscript does not evaluate the target,
 ; where CPython's evaluates the object.
+; %py-ann-cls: whether the statements being rewritten are a class body's
+; own; a def in one starts a scope that is not.
+(def %py-ann-cls (pair #f ()))
+; TOKS, a class body, rewritten with its annotations kept
+(def %py-ann-class-body
+  (fn (_ toks)
+    (let ((cls0 (first %py-ann-cls)))
+      (%set-first! %py-ann-cls #t)
+      (let ((body (%py-annotations toks #f)))
+        (%set-first! %py-ann-cls cls0)
+        body))))
+; TOKS, a function body, rewritten: no annotation in it is a class's
+(def %py-ann-fn-body
+  (fn (_ toks)
+    (let ((cls0 (first %py-ann-cls)))
+      (%set-first! %py-ann-cls #f)
+      (let ((body (%py-annotations toks #t)))
+        (%set-first! %py-ann-cls cls0)
+        body))))
+; `%annotate NAME ANN...`, ended by the newline a `;` becomes: a statement
+; no source can spell, which a class body compiles to the row it keeps
+; (%py-class-methods-of)
+(def %py-ann-keep
+  (fn (_ name ann)
+    (pair (list (lit tok-kw) "%annotate")
+      (pair (list (lit tok-name) name)
+        (%py-append ann (list (list (lit tok-newline) (lit semi))))))))
 (def %py-annotations
   (fn (self toks in-fn)
     (if (null? toks)
@@ -2365,13 +2397,13 @@
         ((%py-block? last)
           (%py-append (python-take (- (python-length st) 1) st)
             (list (pair (lit tok-block) (pair
-                    (%py-annotations (%py-block-toks last)
-                      (match
-                        ((%py-kw? (first st) "def") #t)
-                        ((if (%py-kw? (first st) "async")
-                           (%py-kw? (if (null? (rest st)) () (first (rest st))) "def") #f) #t)
-                        ((%py-kw? (first st) "class") #f)
-                        (#t in-fn)))
+                    (match
+                      ((%py-kw? (first st) "def") (%py-ann-fn-body (%py-block-toks last)))
+                      ((if (%py-kw? (first st) "async")
+                         (%py-kw? (if (null? (rest st)) () (first (rest st))) "def") #f)
+                        (%py-ann-fn-body (%py-block-toks last)))
+                      ((%py-kw? (first st) "class") (%py-ann-class-body (%py-block-toks last)))
+                      (#t (%py-annotations (%py-block-toks last) in-fn)))
                     ; the block's line and the next, as the reader recorded them
                     (rest (rest last)))))))
         ; a header whose suite is on its line -- `if d: q: int = 9` -- has the
@@ -2381,7 +2413,10 @@
             (if (null? hd)
               st
               (%py-append (first hd)
-                (%py-ann-rewrite (rest hd) (if (%py-kw? (first st) "def") #t in-fn))))))
+                (match
+                  ((%py-kw? (first st) "def") (%py-ann-fn-body (rest hd)))
+                  ((%py-kw? (first st) "class") (%py-ann-class-body (rest hd)))
+                  (#t (%py-ann-rewrite (rest hd) in-fn)))))))
         ((not (eq? (%py-label (first st)) (lit tok-name))) st)
         (#t
           (let ((sp (%py-ann-split st ())))
@@ -2389,6 +2424,15 @@
               st
               (let ((target (first sp)) (after (rest sp)))
                 (let ((v (%py-ann-value after)))
+                  (%py-append
+                    ; a class body's NAME: kept
+                    (if (if (first %py-ann-cls) (null? (rest target)) #f)
+                      (%py-ann-keep (%py-val (first target))
+                        (python-take
+                          (- (python-length after)
+                            (if (null? v) (if (%py-ann-end? last) 1 0) (python-length v)))
+                          after))
+                      ())
                   (match
                     ((not (null? v)) (%py-append target v))
                     (#t
@@ -2397,7 +2441,7 @@
                           (list (lit tok-kw) "%local")
                           (list (lit tok-kw) "pass"))
                         (%py-append (if (if in-fn (null? (rest target)) #f) target ())
-                          (if (%py-ann-end? last) (list last) ()))))))))))))))
+                          (if (%py-ann-end? last) (list last) ())))))))))))))))
 (def %py-ann-inline-header?
   (fn (_ t)
     (if (not (eq? (%py-label t) (lit tok-kw)))
@@ -2887,6 +2931,8 @@
         ((%py-kw? t "pass") (pair () (rest toks)))
         ; a bare annotation's name in a function (%py-annotations)
         ((%py-kw? t "%local") (pair () (rest (rest toks))))
+        ; a class body's annotation, met outside the body's own statements
+        ((%py-kw? t "%annotate") (pair () (rest (%py-exprlist (rest (rest toks))))))
         ((%py-kw? t "break") (pair (list (lit %py-break) ()) (rest toks)))
         ((%py-kw? t "continue") (pair (list (lit %py-continue) ()) (rest toks)))
         ; a target list and an `=` (%py-assign-stmt): `x = v`, `a, b = v`,
@@ -3823,6 +3869,12 @@
                         (%py-wrap-decos (first ds) (rest (first r))))
                       acc)))))))
         ((%py-kw? (first t) "pass") (self (rest t) acc))
+        ; an annotated NAME (%py-annotations): its annotation, kept
+        ((%py-kw? (first t) "%annotate")
+          (let ((v (%py-exprlist (rest (rest t)))))
+            (self (rest v)
+              (pair (list (lit %py-ann-put!) (lit %py-crows) (%py-val (first (rest t))) (first v))
+                acc))))
         ; a name the body declares nonlocal is the enclosing function's, and
         ; what the body binds to it goes there (%py-class-bind); the
         ; declaration itself compiles to nothing
@@ -4999,6 +5051,7 @@
       ())
     (%set-first! %py-parse-big (python-fx< 16384 (python-byte-len src)))
     (%py-parse-gap!)
+    (%set-first! %py-ann-cls #f)
     (def %toks (%py-annotations (python-lex src) #f))
     (%py-parse-gap!)
     ; Brackets first: an unclosed group makes every walk below read a layout
