@@ -134,6 +134,11 @@
 ; of 927 ticks set at tick 393 held to the end, and the counts that
 ; collected found 13.4M, 30.5M and 48.5M objects against a mark of 3.4M;
 ; 3,000 steps of a copy of fixed size found 8.6M at every count.
+; It aims AT the mark, not halfway (the doubled left below): the rate it
+; has is a whole interval's, and a count that lands short paces again.
+; Halfway from the collect counted the heap four times a cycle where once
+; does: D16-enum ran 147-152s that way, against 138-140s either before
+; this or now.  Now each count of that loop lands at some 3.45M.
 (def %py-gc-pace!
   (fn (_ grew left every)
     (let ((e (if (int< grew 1) (int* every 2) (int/ (int* every left) (int* grew 2))))
@@ -150,7 +155,7 @@
           (if (int< n (first %py-gc-next))
             (do (%py-gc-pace! grew (int- (first %py-gc-next) n) every) (%set-first! %py-gc-last n))
             (do (python-gc-now!)
-              (%py-gc-pace! grew (int- (first %py-gc-next) (first %py-gc-last)) every))))))))
+              (%py-gc-pace! grew (int* 2 (int- (first %py-gc-next) (first %py-gc-last))) every))))))))
 (def python-gc-ticks!
   (fn (_ k)
     (let ((t (int+ (first %py-gc-ticks) k)))
