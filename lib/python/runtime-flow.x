@@ -1553,6 +1553,26 @@
 ; it back part-way through finds what it has bound so far, and taken out
 ; again if its code raises, so the next import runs it afresh.  A package's
 ; __path__ is its directory; a namespace package has no file, and no code.
+; A FILE IS PARSED ONCE A PROCESS.  The parse is what an import costs:
+; enum.py, 923 lines, measured 17 s of CPU to parse -- 8.5 s compiling its
+; statements, 3.6 s lexing, 2.3 s finding its undefined names -- against 1 s
+; to run what the parse made, and every pass grows with the source.  A
+; process that runs more than one program -- a spec file's cases, each its
+; own python-run with a module table of its own -- paid that for every case
+; that imported the module.  The forms are data: evaluating them changes
+; nothing in them, so the second program runs what the first one parsed.
+; A row is (FILE SOURCE . FORMS), and it answers only for the source it was
+; made from, so a file that changed under the process is parsed again and
+; its new row found first.
+(def %py-parsed (pair () ()))
+(def %py-parsed-for
+  (fn (_ file src)
+    (let ((row (python-alist-find file (first %py-parsed))))
+      (if (if (null? row) #f (Str8 =? src (first (rest row))))
+        (rest (rest row))
+        (let ((forms (python-parse-as file src)))
+          (%seq (%set-first! %py-parsed (pair (pair file (pair src forms)) (first %py-parsed)))
+            forms))))))
 (def %py-load
   (fn (_ name found)
     (if (null? found) (%py-no-module! name "") (%py-load-found name found))))
@@ -1576,7 +1596,7 @@
       (guard (e (%seq (%py-table-drop! key) (error e)))
         (let ((src (File read-all file)))
           (%seq (python-source-remember! file src)
-            (%py-code-run env (python-parse-as file src) ())))))
+            (%py-code-run env (%py-parsed-for file src) ())))))
     ; what the table holds when the code is done: a module may put something
     ; else there in its own place
     (let ((e (%py-dfind key (python-dict-entries (python-modules-now)))))
