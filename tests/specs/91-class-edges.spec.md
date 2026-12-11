@@ -135,3 +135,20 @@ str<C1 1>
 True
 repr<C2 2> repr<C2 2> repr<C2 2>
 ```
+
+### a class attribute whose value is None is there: on the class, an instance and a subclass
+
+```python
+(python-run "class K91:\n    a = None\n    b = 0\n    def m(self):\n        return self.a\n\nclass Sub91(K91):\n    pass\n\nclass Over91(K91):\n    b = None\n\nk91 = K91()\nprint(K91.a, k91.a, Sub91.a, Sub91().a, k91.m())\nprint(hasattr(K91, \"a\"), hasattr(k91, \"a\"), hasattr(Sub91(), \"a\"), getattr(K91, \"a\", \"dflt\"))\nprint(Over91.b, Over91().b, K91.b)\nk91.a = 5\nprint(k91.a, K91.a)\nK91.c = None\nprint(K91.c, k91.c, \"c\" in vars(K91))\nfor target in (K91, k91):\n    try:\n        target.missing\n    except AttributeError as e:\n        print(\"AttributeError:\", e)\nclass G91:\n    x = None\n    def __getattr__(self, name):\n        return \"getattr \" + name\ng91 = G91()\nprint(g91.x, g91.y)\n")
+```
+---
+```output
+None None None None None
+True True True None
+None None 0
+5 None
+None None True
+AttributeError: type object 'K91' has no attribute 'missing'
+AttributeError: 'K91' object has no attribute 'missing'
+None getattr y
+```
