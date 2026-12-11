@@ -1142,6 +1142,10 @@
                 (if (%py-class-program? (%py-method-owner (python-obj-class obj) name))
                   m
                   (%py-bound-new m obj)))
+              ; a class row whose value is None: the walk reads it as nil,
+              ; and its owner tells it from no row at all
+              ((if (null? m) (not (null? (%py-method-owner (python-obj-class obj) name))) #f)
+                ())
               ((null? m)
                 (let ((n (python-obj-native obj)))
                   (if (not (null? n))

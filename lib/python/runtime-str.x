@@ -289,12 +289,17 @@
   (fn (_ cls name)
     (let ((m (%py-method-find cls name)))
       (if (null? m)
-          ; what the class's own walk lacks, its metaclass may have -- a
-          ; method there binds the class, a property computes from it
-          (let ((e (%py-meta-row cls name)))
-            (if (null? e)
-              (%py-class-unbound cls name)
-              (%py-meta-get (rest e) cls name)))
+          ; A ROW WHOSE VALUE IS None reads as nil out of the walk, the same
+          ; as no row at all: `class K: a = None` has K.a, and the owner of
+          ; the row says so (%py-method-owner).  What the class's own walk
+          ; lacks, its metaclass may have -- a method there binds the class,
+          ; a property computes from it.
+          (if (not (null? (%py-method-owner cls name)))
+            ()
+            (let ((e (%py-meta-row cls name)))
+              (if (null? e)
+                (%py-class-unbound cls name)
+                (%py-meta-get (rest e) cls name))))
             ; FROM THE CLASS there is no instance to bind: a staticmethod
             ; is its function, a classmethod binds THIS class -- which is
             ; what makes `cls` the child in `Sub.method()` -- and a
