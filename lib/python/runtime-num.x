@@ -151,6 +151,13 @@
         (%seq (%py-list-set! a (python-list-cat (python-list-elems a) (python-iter-elems b))) a))
       ; and a deque by its own extend, which keeps its bound
       ((python-dq-is a) (%seq (python-dq-extend! a b) a))
+      ; a bytearray grows in place too, so a second name bound to it sees the
+      ; bytes; anything else is python-add's to refuse
+      ((python-barr-is a)
+        (match
+          ((python-bytes-is b) (%seq (python-barr-grow! a (%py-bytes-payload b)) a))
+          ((python-arr-is b) (%seq (python-barr-grow! a (python-arr-buffer b)) a))
+          (#t (python-add a b))))
       (#t (%py-inplace "__iadd__" python-add a b)))))
 
 (def %py-isub    (fn (_ a b) (%py-inplace "__isub__" python-sub a b)))
@@ -197,11 +204,11 @@
         (match
           ((python-bytes-is b)
             ((if (python-barr-is a) %py-barr-new python-bytes-new)
-              (%pb-cat (python-bytes-list a) (python-bytes-list b))))
+              (%py-rope-join (%py-bytes-payload a) (%py-bytes-payload b))))
           ; an array is a buffer, and a buffer concatenates onto bytes
           ((python-arr-is b)
             ((if (python-barr-is a) %py-barr-new python-bytes-new)
-              (%pb-cat (python-bytes-list a) (python-arr-buffer b))))
+              (%py-rope-join (%py-bytes-payload a) (python-arr-buffer b))))
           (#t (Err raise (lit type) "can't concat to bytes" ()))))
       ((python-bytes-is b)
         (Err raise (lit type) "can't concat bytes to non-bytes" ()))
@@ -1582,12 +1589,9 @@
   (fn (_ b name)
     (match
       ((Str8 =? name "append")
-        (fn (_ v)
-          (python-barr-set! b
-            (%pb-cat (python-bytes-list b) (python-bytes-of-codes (list v) ())))))
+        (fn (_ v) (%seq (python-barr-grow! b (python-bytes-of-codes (list v) ())) ())))
       ((Str8 =? name "extend")
-        (fn (_ v)
-          (python-barr-set! b (%pb-cat (python-bytes-list b) (%py-barr-bytes-of v)))))
+        (fn (_ v) (%seq (python-barr-grow! b (%py-barr-bytes-of v)) ())))
       ; a new bytearray, in a cell of its own, holding the same bytes
       ((Str8 =? name "copy") (fn (_) (%py-barr-new (python-bytes-list b))))
       (#t (%py-b-attr (python-bytes-list b) %py-barr-new name b)))))

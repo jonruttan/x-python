@@ -573,7 +573,8 @@
 ; flat list, so every str and node that shares it now shares the flat list,
 ; and nothing is flattened twice.  Only a node is ever written -- a code point
 ; list is shared between strs as tails all over the runtime, and is never
-; touched -- and a node is made only by %py-text-cat, below.
+; touched -- and a node is made only by %py-rope-join, below, for a str or a
+; bytes.
 ;   NEITHER SIDE IS FORCED at the +, so building on either end is linear: s +=
 ; c makes a node over s, and s = c + s a node under it.  The walk keeps the
 ; nodes it has yet to place on a list, the right one on top, so a node a
@@ -603,13 +604,15 @@
       ((eq? (first p) %py-rope-tag) (%py-text-flat! p))
       (#t p))))
 (def python-str-cps (fn (_ v) (%py-text-payload (first v))))
-(def %py-text-cat
+; the payload of a sum of two payloads, flat or not, sharing either side when
+; the other is empty; bytes and bytearray build theirs with it too
+(def %py-rope-join
   (fn (_ a b)
-    (python-str-new
-      (match
-        ((eq? (first a) ()) (first b))
-        ((eq? (first b) ()) (first a))
-        (#t (pair %py-rope-tag (pair (first a) (first b))))))))
+    (match
+      ((eq? a ()) b)
+      ((eq? b ()) a)
+      (#t (pair %py-rope-tag (pair a b))))))
+(def %py-text-cat (fn (_ a b) (python-str-new (%py-rope-join (first a) (first b)))))
 (def python-str-of-x (fn (_ s) (make-instance %py-text (%ps-of-x s))))
 (set! %py-text
   (make-type
@@ -661,13 +664,22 @@
 (def %py-barr-of-str (fn (_ s) (make-instance %py-barr (list (pb-of-str s)))))
 (def python-barr-is (fn (_ v) (type? v %py-barr)))
 (def python-barr-set! (fn (_ v s) (%set-first! (first v) s)))
+; GROWING IS A NODE IN THE CELL.  append, extend and += used to copy the whole
+; payload on to the front of what they added, so a loop of N of them was
+; quadratic: 4,000 one-byte appends took 33 s and made 5.4M objects.  Now the
+; cell takes a node over what it held and what is added, which costs two pairs
+; whatever the length, and the next read flattens it in place, as a str's sum
+; is (above).  The cell is the only thing written; the payload it held is a
+; value, and other bytes and bytearrays may be sharing it.
+(def python-barr-grow!
+  (fn (_ v more) (%set-first! (first v) (%py-rope-join (first (first v)) more))))
 (set! %py-barr
   (make-type
     "PY-BYTEARRAY"
     (list
       (pair (lit write)
-        (fn (_ self) (display (%py-barr-repr (first (first self))))))
-      (pair (lit length) (fn (_ self) (List length (first (first self))))))))
+        (fn (_ self) (display (%py-barr-repr (python-bytes-list self)))))
+      (pair (lit length) (fn (_ self) (List length (python-bytes-list self)))))))
 
 ; --- PY-DEQUE ----------------------------------------------------------------
 ; collections.deque: its bound, and its elements behind a cell so every name
@@ -699,9 +711,13 @@
 (def python-bytes-is
   (fn (_ v) (if (type? v %py-bytes) #t (type? v %py-barr))))
 (def python-bytes-only? (fn (_ v) (type? v %py-bytes)))
-; THE PAYLOAD.  Every byte operation goes through this one.
-(def python-bytes-list
+; THE PAYLOAD AS IT IS HELD, which may be a node (python-barr-grow!, and
+; python-add's sum of two bytes): for the arms that only build on it.
+(def %py-bytes-payload
   (fn (_ v) (if (type? v %py-barr) (first (first v)) (first v))))
+; THE PAYLOAD.  Every byte operation goes through this one, and it is always
+; a flat byte list.
+(def python-bytes-list (fn (_ v) (%py-text-payload (%py-bytes-payload v))))
 ; AND THE STRING, for the callers that genuinely need one -- decode, a float
 ; to read.  It RAISES on a NUL rather than truncating, which is where the
 ; limit now lives: in the str layer, said at the seam, instead of in every
@@ -714,8 +730,8 @@
       ; runtime.x owns the escape rules (b'\n', \xhh for anything outside
       ; printable ASCII, the quote choice), the same way str's repr does
       (pair (lit write)
-        (fn (_ self) (display (%py-bytes-repr (first self)))))
-      (pair (lit length) (fn (_ self) (List length (first self)))))))
+        (fn (_ self) (display (%py-bytes-repr (python-bytes-list self)))))
+      (pair (lit length) (fn (_ self) (List length (python-bytes-list self)))))))
 
 ; --- PY-GEN ------------------------------------------------------------------
 ; A generator is its body (a closure taking the generator itself, whose
