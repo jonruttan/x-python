@@ -1301,10 +1301,16 @@
   (fn (_ e)
     (let ((cls (python-obj-class e)) (msg (python-str e)))
       (let ((mod (guard (_ ()) (python-str (%py-getattr cls "__module__")))))
-        (let ((name (if (if (null? mod) #t
-                          (if (Str8 =? mod "builtins") #t (Str8 =? mod "__main__")))
-                      (python-class-qualname cls)
-                      (Str8 append mod (Str8 append "." (python-class-qualname cls))))))
+        ; A CLASS STATEMENT'S CLASS goes by its bare name, with its module
+        ; in front unless that is __main__ or builtins: the record's qualname
+        ; says __main__ for every one of them, wherever it ran.  The
+        ; runtime's own classes are named by their qualname.
+        (let ((name (match
+                      ((not (%py-class-program? cls)) (python-class-qualname cls))
+                      ((if (null? mod) #t
+                         (if (Str8 =? mod "builtins") #t (Str8 =? mod "__main__")))
+                        (python-class-name cls))
+                      (#t (Str8 append mod (Str8 append "." (python-class-name cls)))))))
           (if (= (Str8 length msg) 0)
             (Str8 append name "\n")
             (Str8 append name (Str8 append ": " (Str8 append msg "\n")))))))))

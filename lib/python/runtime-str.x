@@ -274,6 +274,10 @@
       ; a class is an instance of its metaclass
       ((Str8 =? name "__class__") (%py-meta-of cls))
       ((Str8 =? name "__dict__") (python-dict-new (%py-class-rows cls)))
+      ; a class statement binds __module__ in the body; a class made any
+      ; other way has none of its own, and is builtins' or the program's
+      ((if (Str8 =? name "__module__") (null? (%py-method-owner cls name)) #f)
+        (python-str-of-x (if (%py-class-builtin? cls) "builtins" "__main__")))
       (#t (%py-class-walk cls name)))))
 
 ; THE CLASS'S OWN METHODS ARE ASKED FIRST, and the builtin instance surface
