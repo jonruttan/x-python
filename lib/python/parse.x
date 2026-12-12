@@ -3960,16 +3960,17 @@
       (#t (self (rest toks) acc)))))
 
 ; A class body's statements, compiled with its own names readable (%py-cread)
-; and set back however the compile ends.  What they read of a def around them
-; is free to them (%py-own-names).  A name the body declares nonlocal is not
-; one of its own.
+; and set back however the compile ends -- __module__ among those names, since
+; every body starts with it bound (%py-class-of).  What they read of a def
+; around them is free to them (%py-own-names).  A name the body declares
+; nonlocal is not one of its own.
 (def %py-class-body-of
   (fn (_ toks)
     (def outer (first %py-class-level))
     (def outer-nl (first %py-class-nonlocals))
     (def nl (%py-class-nonlocal-names toks ()))
     (%set-first! %py-class-nonlocals nl)
-    (%set-first! %py-class-level (%py-strs-minus (%py-class-level-names toks ()) nl))
+    (%set-first! %py-class-level (%py-strs-minus (%py-class-level-names toks (list "__module__")) nl))
     (def r (guard (e (%seq (%set-first! %py-class-level outer)
                        (%seq (%set-first! %py-class-nonlocals outer-nl) (error e))))
              (%py-names-as () (%py-append (first %py-own-names) (first %py-free-names))
@@ -4012,7 +4013,17 @@
           (list (lit set!) (%py-name->sym (%py-val n))
             (list (lit %py-class-build) (lit %py-build-class) (%py-val n) base kws
               (list (lit fn) (list (lit _) (lit %py-bases) (lit %py-ckws))
-                (list (lit let) (list (list (lit %py-crows) (list (lit pair) () ())))
+                ; THE BODY STARTS WITH __module__ BOUND, as CPython's does:
+                ; the __name__ of the module the statement runs in, which the
+                ; body may read or rebind.  The prompt names none: __main__.
+                (list (lit let)
+                  (list (list (lit %py-crows)
+                    (list (lit pair)
+                      (list (lit list)
+                        (list (lit pair) "__module__"
+                          (list (lit guard) (list (lit _) (list (lit python-str-of-x) "__main__"))
+                            (lit py-__name__))))
+                      ())))
                   (list (lit %seq)
                     (pair (lit do) (%py-append (first r) (list ())))
                     (list (lit %py-class-finish) (%py-val n) (lit %py-bases)

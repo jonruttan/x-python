@@ -152,3 +152,19 @@ AttributeError: type object 'K91' has no attribute 'missing'
 AttributeError: 'K91' object has no attribute 'missing'
 None getattr y
 ```
+
+### a class knows its module: a class statement binds __module__, a body may read or rebind it, and a traceback names the class by it
+
+```python
+(python-run "class K91m:\n    pass\nclass Sub91m(K91m):\n    pass\nclass Own91m:\n    __module__ = 'elsewhere'\nclass Body91m:\n    seen = __module__\nprint(K91m.__module__, Sub91m.__module__, K91m().__module__)\nprint(Own91m.__module__, Body91m.seen)\nprint(int.__module__, object.__module__, ValueError.__module__)\nprint(list(vars(K91m))[0], '__module__' in vars(Sub91m))\nT91m = type('T91m', (), {})\nprint(T91m.__module__)\ndef make91m():\n    class Local:\n        pass\n    return Local\nprint(make91m().__module__)\nimport traceback\nclass Err91m(Exception):\n    pass\ntry:\n    raise Err91m('boom')\nexcept Err91m as e:\n    print(traceback.format_exception_only(e)[-1], end='')\n")
+```
+---
+```output
+__main__ __main__ __main__
+elsewhere __main__
+builtins builtins builtins
+__module__ True
+__main__
+__main__
+Err91m: boom
+```

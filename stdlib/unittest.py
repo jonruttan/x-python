@@ -43,11 +43,6 @@ __all__ = ['TestCase', 'TestSuite', 'TestLoader', 'TestResult',
            'defaultTestLoader']
 
 
-def _modname(cls):
-    # the module a class was defined in, as its test ids name it; a class
-    # here does not carry __module__ yet, and a test file is its __main__
-    return getattr(cls, '__module__', None) or '__main__'
-
 
 class SkipTest(Exception):
     """Raise to skip the test running: its message is the reason."""
@@ -262,7 +257,7 @@ class TestCase:
 
     # names
     def id(self):
-        return "%s.%s.%s" % (_modname(self.__class__),
+        return "%s.%s.%s" % (self.__class__.__module__,
                              self.__class__.__name__, self._testMethodName)
 
     def shortDescription(self):
@@ -273,12 +268,12 @@ class TestCase:
 
     def __str__(self):
         return "%s (%s.%s.%s)" % (self._testMethodName,
-                                  _modname(self.__class__),
+                                  self.__class__.__module__,
                                   self.__class__.__name__,
                                   self._testMethodName)
 
     def __repr__(self):
-        return "<%s.%s testMethod=%s>" % (_modname(self.__class__),
+        return "<%s.%s testMethod=%s>" % (self.__class__.__module__,
                                           self.__class__.__name__,
                                           self._testMethodName)
 
@@ -698,7 +693,7 @@ def _class_setup(cls, result):
         cls.__unittest_skip_why__ = str(e)
         return True
     except Exception:
-        result.addError(_ErrorHolder("setUpClass (%s.%s)" % (_modname(cls), cls.__name__)),
+        result.addError(_ErrorHolder("setUpClass (%s.%s)" % (cls.__module__, cls.__name__)),
                         sys.exc_info())
         return False
 
@@ -709,7 +704,7 @@ def _class_teardown(cls, result):
     try:
         cls.tearDownClass()
     except Exception:
-        result.addError(_ErrorHolder("tearDownClass (%s.%s)" % (_modname(cls), cls.__name__)),
+        result.addError(_ErrorHolder("tearDownClass (%s.%s)" % (cls.__module__, cls.__name__)),
                         sys.exc_info())
 
 
@@ -730,7 +725,7 @@ class TestLoader:
                 continue
             if callable(getattr(testCaseClass, name)):
                 names.append(name)
-        cmp = getattr(self, 'sortTestMethodsUsing', None)
+        cmp = self.sortTestMethodsUsing
         if cmp is None:
             names.sort()
         else:
@@ -889,7 +884,7 @@ class TestResult:
 
     def __repr__(self):
         return "<%s.%s run=%i errors=%i failures=%i>" % (
-            _modname(self.__class__), self.__class__.__name__,
+            self.__class__.__module__, self.__class__.__name__,
             self.testsRun, len(self.errors), len(self.failures))
 
 
