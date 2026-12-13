@@ -589,7 +589,7 @@
 (def %py-kw-namechar-form
   (lit (or (and (>= chr 97) (<= chr 122))
            (and (>= chr 65) (<= chr 90))
-           (or (int= chr 95) (and (>= chr 48) (<= chr 57)))
+           (or (= chr 95) (and (>= chr 48) (<= chr 57)))
            (< chr 0)
            (>= chr 128))))
 (def %py-kw-accept-form
