@@ -148,7 +148,7 @@
     (match
       ; a list grows in place from ANY iterable, which is list.extend's rule
       ((python-list? a)
-        (%seq (%py-list-set! a (python-list-cat (python-list-elems a) (python-iter-elems b))) a))
+        (%seq (%py-list-grow! a (python-iter-elems b)) a))
       ; and a deque by its own extend, which keeps its bound
       ((python-dq-is a) (%seq (python-dq-extend! a b) a))
       ; a bytearray grows in place too, so a second name bound to it sees the
@@ -192,7 +192,7 @@
         (%py-op-refuse "+" a b))
       ((python-list? a)
         (if (python-list? b)
-          (python-list-new (python-list-cat (python-list-elems a) (python-list-elems b)))
+          (python-list-new (python-list-cat (%py-list-peek a) (python-list-elems b)))
           (%py-concat-refuse "list" b)))
       ; a tuple concatenates by the + its type carries (python/types.x)
       ((python-tuple-is a) (if (python-tuple-is b) (+ a b) (%py-concat-refuse "tuple" b)))
@@ -1018,7 +1018,7 @@
             (Str8 append "'in <string>' requires string as left operand, not "
               (%py-type-name a)) ())))
       ((python-set-is b) (%py-set-has? a (python-set-elems b)))
-      ((python-list? b) (python-in-walk a (python-list-elems b)))
+      ((python-list? b) (python-in-walk a (%py-list-peek b)))
       ((python-tuple-is b) (python-in-walk a (python-tuple-elems b)))
       ((python-dict? b)
         (do

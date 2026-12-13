@@ -366,7 +366,7 @@
       ((eq? v #t) #t)
       ((null? v) #f)
       ((python-str-is v) (> (pb-len (python-str-cps v)) 0))
-      ((%py-list-is v) (not (null? (python-list-elems v))))
+      ((%py-list-is v) (not (null? (%py-list-peek v))))
       ((python-set-is v) (not (null? (python-set-elems v))))
       ((%py-view-is v) (not (null? (%py-view-elems v))))
       ((%py-dict-is v) (not (null? (python-dict-entries v))))
@@ -1584,8 +1584,8 @@
         ((python-mv-is obj) (python-mv-slice obj start stop step))
         ((%py-list-is obj)
           (python-list-new
-            (%py-sl-pick (python-list-elems obj)
-              (%py-slice-idxs (python-length (python-list-elems obj)) start stop st) ())))
+            (%py-sl-pick (%py-list-peek obj)
+              (%py-slice-idxs (python-length (%py-list-peek obj)) start stop st) ())))
         ((python-tuple-is obj)
           (python-tuple-new
             (%py-sl-pick (python-tuple-elems obj)
