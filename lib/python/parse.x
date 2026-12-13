@@ -60,7 +60,7 @@
 ; child was also why a float or a bigint could not be read there: the tower
 ; is a library, loaded on the ambient base, and a child has none of it.
 (module python/core)
-(import x/core/doors str->sym str-append char->int)
+(import x/core/doors str->sym str-append char->int str-byte-ref str-byte-len int= int+)
 
 
 ; A FLOAT LITERAL IS READ IN THE AMBIENT BASE, by python-strtod: float is a
@@ -137,18 +137,25 @@
 ; Guarded for the same reason as python/indent.x's %py-tok-type: (first 2)
 ; segfaults rather than raising (x-engine-c#16), and a bare value can still
 ; reach here from the tokenizer.
-(def %py-label (fn (_ t) (if (pair? t) (first t) ())))
+(def %py-label (fn (_ t) (match ((pair? t) (first t)) (#t ()))))
 (def %py-val (fn (_ t) (first (rest t))))
 ; a number token's label -- (tok-number "text" LABEL), python/tokens.x
 (def %py-tok-number-label (fn (_ t) (first (rest (rest t)))))
 
+; MATCH, NOT IF, IN THE HELPERS THE WALKS CALL MOST.  `if` is an operative
+; the library writes over match, so each one is a call of its own; profiled
+; on a 923-line module, `if` was the most evaluated body of the whole parse,
+; over six million evaluations, most of them from the dozen helpers here and
+; below that every token and every name goes through.
 ; str=? THROUGHOUT THESE, not Str8 =?: the class call was 19,347 objects on a
 ; hit and the parser asked it 700 times a parse; the boot layer's block
 ; compare it wraps is at the floor.
 (def %py-op-is?
   (fn (_ t s)
-    (if (null? t) #f
-      (if (eq? (%py-label t) (lit tok-op)) (str=? (%py-val t) s) #f))))
+    (match
+      ((eq? t ()) #f)
+      ((eq? (%py-label t) (lit tok-op)) (str=? (%py-val t) s))
+      (#t #f))))
 
 ; A KEYWORD IS ITS OWN TOKEN LABEL, decided by the analyser (python/tokens.x,
 ; PY-KEYWORD), so the question this parser asks most is a label and a byte
@@ -156,32 +163,37 @@
 ; grammar decision.
 (def %py-kw?
   (fn (_ t s)
-    (if (null? t) #f
-      (if (eq? (%py-label t) (lit tok-kw)) (str=? (%py-val t) s) #f))))
+    (match
+      ((eq? t ()) #f)
+      ((eq? (%py-label t) (lit tok-kw)) (str=? (%py-val t) s))
+      (#t #f))))
 
 ; A NAME that is a particular name -- `super`, the one the grammar asks
 ; about.  Never a keyword: those do not reach this label.
 (def %py-name-is?
   (fn (_ t s)
-    (if (null? t) #f
-      (if (eq? (%py-label t) (lit tok-name)) (str=? (%py-val t) s) #f))))
+    (match
+      ((eq? t ()) #f)
+      ((eq? (%py-label t) (lit tok-name)) (str=? (%py-val t) s))
+      (#t #f))))
 
 ; The operator at the head, as one of a set -- returns the runtime function's
 ; symbol or nil.  A table rather than a chain of ifs at each level, because the
 ; levels differ only in which operators they accept.
 (def %py-op-sym
   (fn (_ t table)
-    (if (null? t) ()
-      (if (eq? (%py-label t) (lit tok-op))
-        (let ((v (%py-val t)))
-          (def %look
+    (match
+      ((eq? t ()) ())
+      ((eq? (%py-label t) (lit tok-op)) ((fn (_ v)
+           (def %look
             (fn (self rows)
-              (if (null? rows) ()
-                (if (str=? v (first (first rows)))
-                  (first (rest (first rows)))
-                  (self (rest rows))))))
-          (%look table))
-        ()))))
+              (match
+                ((eq? rows ()) ())
+                ((str=? v (first (first rows))) (first (rest (first rows))))
+                (#t (self (rest rows))))))
+           (%look table))
+         (%py-val t)))
+      (#t ()))))
 
 (python-sweep!)
 ; --- Signed numbers in operator position ------------------------------------
@@ -192,14 +204,14 @@
 ; with nothing to its left, is the literal it looks like.
 (def %py-signed?
   (fn (_ t)
-    (if (null? t) #f
-      (if (eq? (%py-label t) (lit tok-number))
-        (let ((v (%py-val t)))
-          (if (> (Str8 length v) 1)
-            (let ((c (char->int (Str8 ref 0 v))))
-              (if (= c 43) #t (= c 45)))
-            #f))
-        #f))))
+    (match
+      ((eq? t ()) #f)
+      ((eq? (%py-label t) (lit tok-number)) ((fn (_ v)
+           (match
+             ((> (Str8 length v) 1) ((fn (_ c) (match ((= c 43) #t) (#t (= c 45)))) (char->int (Str8 ref 0 v))))
+             (#t #f)))
+         (%py-val t)))
+      (#t #f))))
 
 (def %py-signed-op   (fn (_ t) (Str8 sub 0 1 (%py-val t))))
 (def %py-signed-num
@@ -268,21 +280,22 @@
     ; failed with "unexpected end of input" because the tail never advanced.
     (def %go
       (fn (self acc more)
-        (def %head (if (null? more) () (first more)))
+        (def %head (match ((eq? more ()) ()) (#t (first more))))
         (def %sym (%py-op-sym %head table))
-        (if (null? %sym)
+        (match ((eq? %sym ())
           ; Not a bare operator.  A SIGNED NUMBER here is one: we have a left
           ; operand, so the sign binds as an operator and the digits are its
           ; right-hand side.
-          (if (%py-signed? %head)
-            (let ((opsym (%py-op-sym (mk-tok-op (%py-signed-op %head)) table)))
-              (if (null? opsym)
-                (pair acc more)
-                (let ((r (next (pair (%py-signed-num %head) (rest more)))))
-                  (self (list opsym acc (first r)) (rest r)))))
-            (pair acc more))
-          (let ((r (next (rest more))))
-            (self (list %sym acc (first r)) (rest r))))))
+          (match
+            ((%py-signed? %head) ((fn (_ opsym)
+                 (match
+                   ((eq? opsym ()) (pair acc more))
+                   (#t ((fn (_ r)
+                           (self (list opsym acc (first r)) (rest r)))
+                         (next (pair (%py-signed-num %head) (rest more)))))))
+               (%py-op-sym (mk-tok-op (%py-signed-op %head)) table)))
+            (#t (pair acc more))))
+          (#t ((fn (_ r) (self (list %sym acc (first r)) (rest r))) (next (rest more)))))))
     (%go (first %first) (rest %first))))
 
 ; The comparison level.  Python chains: `a < b < c` is `a < b and b < c` with
@@ -299,36 +312,41 @@
     ; the operator at the head of more, as (emitter . rest), or ()
     (def op-at
       (fn (_ more)
-        (def head (if (null? more) () (first more)))
-        (def next (if (if (null? more) #t (null? (rest more))) () (first (rest more))))
+        (def head (match ((eq? more ()) ()) (#t (first more))))
+        (def next (match
+                    ((match ((eq? more ()) #t) (#t (eq? (rest more) ()))) ())
+                    (#t (first (rest more)))))
         (def sym (%py-op-sym head %py-cmp-ops))
         (match
-          ((not (null? sym)) (pair (%py-cmp-op sym #f) (rest more)))
+          ((not (eq? sym ())) (pair (%py-cmp-op sym #f) (rest more)))
           ((%py-kw? head "in") (pair (%py-cmp-op (lit python-in) #f) (rest more)))
-          ((if (%py-kw? head "not") (%py-kw? next "in") #f)
+          ((match ((%py-kw? head "not") (%py-kw? next "in")) (#t #f))
             (pair (%py-cmp-op (lit python-in) #t) (rest (rest more))))
-          ((if (%py-kw? head "is") (%py-kw? next "not") #f)
+          ((match ((%py-kw? head "is") (%py-kw? next "not")) (#t #f))
             (pair (%py-cmp-op (lit %py-is) #t) (rest (rest more))))
           ((%py-kw? head "is") (pair (%py-cmp-op (lit %py-is) #f) (rest more)))
           (#t ()))))
     ; every (emitter . operand) after the first operand
     (def go
       (fn (self acc more)
-        (let ((o (op-at more)))
-          (if (null? o)
-            (pair (python-reverse acc) more)
-            (let ((r (%py-bor (rest o))))
-              (self (pair (pair (first o) (first r)) acc) (rest r)))))))
+        ((fn (_ o)
+            (match
+              ((eq? o ()) (pair (python-reverse acc) more))
+              (#t ((fn (_ r)
+                      (self (pair (pair (first o) (first r)) acc) (rest r)))
+                    (%py-bor (rest o))))))
+          (op-at more))))
     (let ((a (%py-bor toks)))
       (let ((c (go () (rest a))))
         (pair
-          (if (if (null? (first c)) #t (null? (rest (first c))))
-            (%py-cmp-chain (first a) (first c) 1)
+          (match ((match ((eq? (first c) ()) #t) (#t (eq? (rest (first c)) ())))
+            (%py-cmp-chain (first a) (first c) 1))
             ; a chain binds its first operand before the second is evaluated,
             ; which is Python's order
-            (let ((t0 (%py-cmp-sym "t" 0)))
-              (list (lit let) (list (list t0 (first a)))
-                (%py-cmp-chain t0 (first c) 1))))
+            (#t ((fn (_ t0)
+                (list (lit let) (list (list t0 (first a)))
+                (%py-cmp-chain t0 (first c) 1)))
+              (%py-cmp-sym "t" 0))))
           (rest c))))))
 ; the form one comparison emits: (python-lt l r), or its negation for `not in`
 ; and `is not`
@@ -342,15 +360,16 @@
 (def %py-cmp-chain
   (fn (self left ops k)
     (match
-      ((null? ops) left)
-      ((null? (rest ops)) ((first (first ops)) left (rest (first ops))))
+      ((eq? ops ()) left)
+      ((eq? (rest ops) ()) ((first (first ops)) left (rest (first ops))))
       (#t
-        (let ((t (%py-cmp-sym "t" k)) (r (%py-cmp-sym "r" k)))
-          (list (lit let) (list (list t (rest (first ops))))
+        ((fn (_ t r)
+            (list (lit let) (list (list t (rest (first ops))))
             (list (lit let) (list (list r ((first (first ops)) left t)))
               (list (lit if) (list (lit %py-truthy) r)
                 (self t (rest ops) (+ k 1))
-                r))))))))
+                r))))
+          (%py-cmp-sym "t" k) (%py-cmp-sym "r" k))))))
 ; %py-ct1, %py-cr1, ...: a chain's temporaries, one pair a level so an inner
 ; comparison's left operand names the outer level's binding
 (def %py-cmp-sym
@@ -384,21 +403,20 @@
 
 (set! %py-not-e
   (fn (_ toks)
-    (if (%py-kw? (if (null? toks) () (first toks)) "not")
-      (let ((r (%py-not-e (rest toks))))
-        (pair (list (lit not) (list (lit %py-truthy) (first r))) (rest r)))
-      (%py-comparison toks))))
+    (match
+      ((%py-kw? (match ((eq? toks ()) ()) (#t (first toks))) "not") ((fn (_ r)
+           (pair (list (lit not) (list (lit %py-truthy) (first r))) (rest r)))
+         (%py-not-e (rest toks))))
+      (#t (%py-comparison toks)))))
 
 (def %py-bool-fold
   (fn (self kw emit next toks)
     (def %go
       (fn (go2 acc more)
-        (if (%py-kw? (if (null? more) () (first more)) kw)
-          (let ((r (next (rest more))))
-            (go2 (emit acc (first r)) (rest r)))
-          (pair acc more))))
-    (let ((f (next toks)))
-      (%go (first f) (rest f)))))
+        (match
+          ((%py-kw? (match ((eq? more ()) ()) (#t (first more))) kw) ((fn (_ r) (go2 (emit acc (first r)) (rest r))) (next (rest more))))
+          (#t (pair acc more)))))
+    ((fn (_ f) (%go (first f) (rest f))) (next toks))))
 
 (def %py-emit-and
   (fn (_ l r)
@@ -419,17 +437,14 @@
 
 (set! %py-unary
   (fn (_ toks)
-    (def t (if (null? toks) () (first toks)))
+    (def t (match ((eq? toks ()) ()) (#t (first toks))))
     (match
       ((%py-op-is? t "-")
-        (let ((r (%py-unary (rest toks))))
-          (pair (list (lit %py-neg) (first r)) (rest r))))
+        ((fn (_ r) (pair (list (lit %py-neg) (first r)) (rest r))) (%py-unary (rest toks))))
       ((%py-op-is? t "+")
-        (let ((r (%py-unary (rest toks))))
-          (pair (list (lit %py-pos) (first r)) (rest r))))
+        ((fn (_ r) (pair (list (lit %py-pos) (first r)) (rest r))) (%py-unary (rest toks))))
       ((%py-op-is? t "~")
-        (let ((r (%py-unary (rest toks))))
-          (pair (list (lit %py-invert) (first r)) (rest r))))
+        ((fn (_ r) (pair (list (lit %py-invert) (first r)) (rest r))) (%py-unary (rest toks))))
       (#t (%py-power toks)))))
 
 ; RIGHT-ASSOCIATIVE, and it matters: 2**3**2 is 2**(3**2) = 512, not 64.  The
@@ -437,21 +452,22 @@
 ; Python binds a unary minus tighter on the right of ** than on the left.
 (set! %py-power
   (fn (_ toks)
-    (def %head (if (null? toks) () (first toks)))
+    (def %head (match ((eq? toks ()) ()) (#t (first toks))))
     ; `-2 ** 2` IS `-(2 ** 2)`, which is -4, not `(-2) ** 2` = 4.  Unary minus
     ; binds LOOSER than **, and the tokenizer has already glued the sign to the
     ; literal -- so a signed literal standing in front of ** has to give its
     ; sign back before the power is taken.  Getting this wrong produces a
     ; different number rather than an error, which is the whole hazard of
     ; claiming signed literals in the tokenizer.
-    (if (if (%py-signed? %head)
-          (%py-op-is? (if (null? (rest toks)) () (first (rest toks))) "**")
-          #f)
-      (let ((r (%py-power (pair (%py-signed-num %head) (rest toks)))))
-        (if (= (char->int (Str8 ref 0 (%py-val %head))) 45)
-          (pair (list (lit %py-neg) (first r)) (rest r))
-          r))
-      (%py-power-tail toks))))
+    (match
+      ((match
+         ((%py-signed? %head) (%py-op-is? (match ((eq? (rest toks) ()) ()) (#t (first (rest toks)))) "**"))
+         (#t #f)) ((fn (_ r)
+           (match
+             ((= (char->int (Str8 ref 0 (%py-val %head))) 45) (pair (list (lit %py-neg) (first r)) (rest r)))
+             (#t r)))
+         (%py-power (pair (%py-signed-num %head) (rest toks)))))
+      (#t (%py-power-tail toks)))))
 
 ; `await E` DELEGATES, which is what `yield from` does: the awaited
 ; coroutine's yields travel out to whoever is driving this one, and its
@@ -460,20 +476,22 @@
 (def %py-power-tail
   (fn (_ toks)
     (def %base
-      (if (%py-kw? (if (null? toks) () (first toks)) "await")
-        (if (null? (first %py-in-async))
-          (Err raise (lit syntax)
-            (if (eq? (first %py-fn-depth) 0)
-              "'await' outside function"
-              "'await' outside async function")
-            ())
-          (let ((r (%py-postfix (rest toks))))
-            (pair (list (lit %py-yield-from) (lit %py-gen) (first r)) (rest r))))
-        (%py-postfix toks)))
-    (if (%py-op-is? (if (null? (rest %base)) () (first (rest %base))) "**")
-      (let ((r (%py-unary (rest (rest %base)))))
-        (pair (list (lit %py-pow) (first %base) (first r)) (rest r)))
-      %base)))
+      (match
+        ((%py-kw? (match ((eq? toks ()) ()) (#t (first toks))) "await") (match
+           ((eq? (first %py-in-async) ()) (Err raise (lit syntax)
+            (match
+              ((eq? (first %py-fn-depth) 0) "'await' outside function")
+              (#t "'await' outside async function"))
+            ()))
+           (#t ((fn (_ r)
+                   (pair (list (lit %py-yield-from) (lit %py-gen) (first r)) (rest r)))
+                 (%py-postfix (rest toks))))))
+        (#t (%py-postfix toks))))
+    (match
+      ((%py-op-is? (match ((eq? (rest %base) ()) ()) (#t (first (rest %base)))) "**") ((fn (_ r)
+           (pair (list (lit %py-pow) (first %base) (first r)) (rest r)))
+         (%py-unary (rest (rest %base)))))
+      (#t %base))))
 
 ; Calls, left-associative so f(1)(2) works when there is something to return a
 ; callable.  Subscripts and attributes belong here too and are not here yet.
@@ -500,7 +518,7 @@
 ; included, because only an f-string's own body carries fields.
 (def %py-text-tok?
   (fn (_ t)
-    (if (eq? (%py-label t) (lit tok-string)) #t (eq? (%py-label t) (lit tok-fstring)))))
+    (match ((eq? (%py-label t) (lit tok-string)) #t) (#t (eq? (%py-label t) (lit tok-fstring))))))
 (def %py-text-run
   (fn (self toks acc)
     (if (if (null? toks) #f (%py-text-tok? (first toks)))
@@ -574,21 +592,22 @@
     (def %go
       (fn (self acc more)
         (match
-          ((%py-group? (if (null? more) () (first more)) "(")
+          ((%py-group? (match ((eq? more ()) ()) (#t (first more))) "(")
             (self (%py-call-form acc (%py-group-of (first more)))
                   (rest more)))
           ; Attribute access binds like a call, and yields a VALUE -- the
           ; bound method -- so `f = x.append` works and a following `(` simply
           ; applies it.
-          ((%py-op-is? (if (null? more) () (first more)) ".")
-            (let ((n (if (null? (rest more)) () (first (rest more)))))
-              (if (not (eq? (%py-label n) (lit tok-name)))
-                (Err raise (lit syntax) "expected a name after ." ())
-                (%seq (%py-co-push! 2 (%py-val n))
+          ((%py-op-is? (match ((eq? more ()) ()) (#t (first more))) ".")
+            ((fn (_ n)
+                (match
+                  ((not (eq? (%py-label n) (lit tok-name))) (Err raise (lit syntax) "expected a name after ." ()))
+                  (#t (%seq (%py-co-push! 2 (%py-val n))
                   (self (list (lit %py-getattr) acc (%py-val n))
                         (rest (rest more)))))))
+              (match ((eq? (rest more) ()) ()) (#t (first (rest more))))))
           ; Subscript binds like a call: left-associative, same level.
-          ((%py-group? (if (null? more) () (first more)) "[")
+          ((%py-group? (match ((eq? more ()) ()) (#t (first more))) "[")
             (self (%py-subscript-form acc (%py-group-of (first more))) (rest more)))
           (#t (pair acc more)))))
     (%go (first %a) (rest %a))))
@@ -607,15 +626,15 @@
 
 (def %py-super-call?
   (fn (_ toks)
-    (if (%py-name-is? (if (null? toks) () (first toks)) "super")
-      (%py-group? (if (null? (rest toks)) () (first (rest toks))) "(")
-      #f)))
+    (match
+      ((%py-name-is? (match ((eq? toks ()) ()) (#t (first toks))) "super") (%py-group? (match ((eq? (rest toks) ()) ()) (#t (first (rest toks)))) "("))
+      (#t #f))))
 
 (def %py-group?
   (fn (_ t o)
-    (if (pair? t)
-      (if (eq? (first t) (lit tok-group)) (str=? (first (rest t)) o) #f)
-      #f)))
+    (match
+      ((pair? t) (match ((eq? (first t) (lit tok-group)) (str=? (first (rest t)) o)) (#t #f)))
+      (#t #f))))
 
 (def %py-group-of (fn (_ t) (first (rest (rest t)))))
 ; How the group ENDED: the closing bracket it actually met, or nil for one
@@ -671,10 +690,10 @@
 
 (def %py-groups-ok
   (fn (self toks)
-    (if (null? toks)
-      ()
-      (let ((t (first toks)))
-        (%seq
+    (match
+      ((eq? toks ()) ())
+      (#t ((fn (_ t)
+              (%seq
           (match
             ((eq? (%py-label t) (lit tok-group))
               (%seq (self (%py-group-of t)) (%py-group-ends-ok t)))
@@ -683,7 +702,8 @@
                 (Str8 append (Str8 append "unmatched '" (%py-close-of t)) "'") ()))
             ((%py-block? t) (self (%py-block-toks t)))
             (#t ()))
-          (self (rest toks)))))))
+          (self (rest toks))))
+            (first toks))))))
 
 ; A LAMBDA'S PARAMETER COMMAS ARE NOT SEPARATORS: `(lambda a, b: a)` is one
 ; lambda, not a tuple.  Both scanners copy a lambda's tokens through its
@@ -705,23 +725,25 @@
 (def %py-comma-split
   (fn (self toks cur acc)
     (match
-      ((null? toks)
-        (python-reverse (if (null? cur) acc (pair (python-reverse cur) acc))))
+      ((eq? toks ())
+        (python-reverse (match ((eq? cur ()) acc) (#t (pair (python-reverse cur) acc)))))
       ; AN EMPTY PART IS ONLY EVER THE LAST ONE.  `[1,]` is a trailing comma
       ; and ends at the arm above; a comma reached with nothing gathered is
       ; `[1,,]` or `[,1]`, which Python refuses in every one of the four
       ; places this splits -- a list, a call, a dict, a parameter list.  It
       ; used to be DROPPED, in silence: eval("[1,,]") answered [1].
       ((%py-op-is? (first toks) ",")
-        (if (null? cur)
-          (Err raise (lit syntax) "expected an expression before ','" (first toks))
-          (self (rest toks) () (pair (python-reverse cur) acc))))
+        (match
+          ((eq? cur ()) (Err raise (lit syntax) "expected an expression before ','" (first toks)))
+          (#t (self (rest toks) () (pair (python-reverse cur) acc)))))
       ((%py-kw? (first toks) "lambda")
-        (let ((h (%py-lambda-head toks ())))
-          (self (rest h) (%py-append (python-reverse (first h)) cur) acc)))
+        ((fn (_ h)
+            (self (rest h) (%py-append (python-reverse (first h)) cur) acc))
+          (%py-lambda-head toks ())))
       ((%py-kw? (first toks) "for")
-        (let ((h (%py-for-head toks ())))
-          (self (rest h) (%py-append (python-reverse (first h)) cur) acc)))
+        ((fn (_ h)
+            (self (rest h) (%py-append (python-reverse (first h)) cur) acc))
+          (%py-for-head toks ())))
       (#t (self (rest toks) (pair (first toks) cur) acc)))))
 
 (def %py-has-comma?
@@ -829,24 +851,28 @@
 
 (def %py-test
   (fn (self toks)
-    (def t (if (null? toks) () (first toks)))
+    (def t (match ((eq? toks ()) ()) (#t (first toks))))
     (match
       ((%py-walrus-at? toks) (%py-walrus toks))
       ((%py-kw? t "lambda") (%py-lambda-expr toks))
       ((%py-kw? t "yield") (%py-yield-expr toks))
       (#t
-        (let ((r (%py-or-e toks)))
-          (let ((nx (if (null? (rest r)) () (first (rest r)))))
-            (match
+        ((fn (_ r)
+            ((fn (_ nx)
+                (match
               ((%py-op-is? nx ":=") (%py-walrus-refusal (first r)))
               ((%py-kw? nx "if")
-                (let ((c (%py-or-e (rest (rest r)))))
-                  (if (not (%py-kw? (if (null? (rest c)) () (first (rest c))) "else"))
-                    (Err raise (lit syntax) "expected else after a conditional expression" ())
-                    (let ((e (self (rest (rest c)))))
-                      (pair (list (lit if) (list (lit %py-truthy) (first c)) (first r) (first e))
-                        (rest e))))))
-              (#t r))))))))
+                ((fn (_ c)
+                    (match
+                      ((not (%py-kw? (match ((eq? (rest c) ()) ()) (#t (first (rest c)))) "else")) (Err raise (lit syntax) "expected else after a conditional expression" ()))
+                      (#t ((fn (_ e)
+                              (pair (list (lit if) (list (lit %py-truthy) (first c)) (first r) (first e))
+                        (rest e)))
+                            (self (rest (rest c)))))))
+                  (%py-or-e (rest (rest r)))))
+              (#t r)))
+              (match ((eq? (rest r) ()) ()) (#t (first (rest r))))))
+          (%py-or-e toks))))))
 
 ; An assignment expression, `NAME := value`: the value is stored in NAME and
 ; is the expression's answer.  NAME belongs to the scope the expression is
@@ -855,9 +881,9 @@
 ; (%py-walrus-names).
 (def %py-walrus-at?
   (fn (_ toks)
-    (if (if (null? toks) #f (eq? (%py-label (first toks)) (lit tok-name)))
-      (%py-op-is? (if (null? (rest toks)) () (first (rest toks))) ":=")
-      #f)))
+    (match
+      ((match ((eq? toks ()) #f) (#t (eq? (%py-label (first toks)) (lit tok-name)))) (%py-op-is? (match ((eq? (rest toks) ()) ()) (#t (first (rest toks)))) ":="))
+      (#t #f))))
 (def %py-walrus
   (fn (_ toks)
     (def name (%py-val (first toks)))
@@ -895,7 +921,7 @@
 ; as a generator body: `(x for x in y)` and the bare `f(x for x in y)`.
 (def %py-top-for?
   (fn (self toks)
-    (if (null? toks) #f (if (%py-kw? (first toks) "for") #t (self (rest toks))))))
+    (match ((eq? toks ()) #f) ((%py-kw? (first toks) "for") #t) (#t (self (rest toks))))))
 (def %py-genexp
   (fn (_ elems)
     (let ((r (%py-comp-scoped elems (fn (_) (%py-test elems)))))
@@ -1346,44 +1372,48 @@
 
 (set! %py-atom
   (fn (_ toks)
-    (if (null? toks)
-      (Err raise (lit syntax) "unexpected end of input in expression" ())
-      (let ((t (first toks)))
+    (match ((eq? toks ())
+      (Err raise (lit syntax) "unexpected end of input in expression" ()))
+      (#t (let ((t (first toks)))
         (match
           ((eq? (%py-label t) (lit tok-number))
-            (let ((v (%py-num (%py-val t) (%py-tok-number-label t))))
-              (%seq (if (number? v) (%py-co-push! 1 v) ())
-                (pair v (rest toks)))))
+            ((fn (_ v)
+                (%seq (match ((number? v) (%py-co-push! 1 v)) (#t ()))
+                (pair v (rest toks))))
+              (%py-num (%py-val t) (%py-tok-number-label t))))
           ; A str LITERAL'S CODE POINTS ARE DECIDED HERE, once, at parse
           ; time: the tokenizer hands over the utf-8 (it cannot reach
           ; python/str.x, which imports it), and the emitted form is the
           ; code point list itself rather than a decode the evaluator would
           ; repeat on every evaluation.
           ((%py-text-tok? t)
-            (let ((r (%py-text-run toks ())))
-              (if (if (null? (rest r)) #f
-                    (eq? (%py-label (first (rest r))) (lit tok-bytes)))
-                (%py-mixed-literals)
-                (%seq (%py-co-text! (first r))
+            ((fn (_ r)
+                (match
+                  ((match
+                     ((eq? (rest r) ()) #f)
+                     (#t (eq? (%py-label (first (rest r))) (lit tok-bytes)))) (%py-mixed-literals))
+                  (#t (%seq (%py-co-text! (first r))
                   (pair (%py-text-form (first r)) (rest r))))))
+              (%py-text-run toks ())))
           ; THE VALUE IS A BYTE LIST, so it is emitted as one: a (list ...)
           ; form the evaluator builds, not a datum standing where a form
           ; belongs.
           ((eq? (%py-label t) (lit tok-bytes))
-            (let ((r (%py-adjacent (lit tok-bytes) (%py-val t) (rest toks))))
-              (if (if (null? (rest r)) #f (%py-text-tok? (first (rest r))))
-                (%py-mixed-literals)
-                (pair (list (lit python-bytes-new) (pair (lit list) (first r)))
+            ((fn (_ r)
+                (match
+                  ((match ((eq? (rest r) ()) #f) (#t (%py-text-tok? (first (rest r))))) (%py-mixed-literals))
+                  (#t (pair (list (lit python-bytes-new) (pair (lit list) (first r)))
                   (rest r)))))
+              (%py-adjacent (lit tok-bytes) (%py-val t) (rest toks))))
           ((%py-super-call? toks)
             (match
               ; super(type, obj): the arguments go through to the runtime
-              ((not (null? (%py-group-of (first (rest toks)))))
+              ((not (eq? (%py-group-of (first (rest toks))) ()))
                 (pair (pair (lit %py-super-args) (%py-group-exprs (%py-group-of (first (rest toks)))))
                   (rest (rest toks))))
-              ((null? (first %py-current-class))
+              ((eq? (first %py-current-class) ())
                 (Err raise (lit syntax) "super() outside a class" ()))
-              ((null? (first %py-current-self))
+              ((eq? (first %py-current-self) ())
                 (Err raise (lit syntax) "super() outside a method" ()))
               (#t
                 (pair
@@ -1393,35 +1423,35 @@
           ((eq? (%py-label t) (lit tok-name))
             (pair (%py-name-read (%py-val t)) (rest toks)))
           ((%py-group? t "{")
-            (let ((g (%py-group-of t)))
-              (if (%py-comp? g)
-                (pair (if (%py-top-colon? g) (%py-dictcomp g) (%py-setcomp g)) (rest toks))
-                (if (if (null? g) #t (%py-top-colon? g))
-                  (pair
+            ((fn (_ g)
+                (match
+                  ((%py-comp? g) (pair (match ((%py-top-colon? g) (%py-dictcomp g)) (#t (%py-setcomp g))) (rest toks)))
+                  ((match ((eq? g ()) #t) (#t (%py-top-colon? g))) (pair
                     (pair (lit %py-mkdict) (%py-entries-of (%py-comma-split g () ()) ()))
-                    (rest toks))
-                  (pair (pair (lit %py-mkset) (%py-group-exprs g)) (rest toks))))))
+                    (rest toks)))
+                  (#t (pair (pair (lit %py-mkset) (%py-group-exprs g)) (rest toks)))))
+              (%py-group-of t)))
           ((%py-group? t "[")
-            (if (%py-comp? (%py-group-of t))
-              (pair (%py-listcomp (%py-group-of t)) (rest toks))
-              (pair
+            (match
+              ((%py-comp? (%py-group-of t)) (pair (%py-listcomp (%py-group-of t)) (rest toks)))
+              (#t (pair
                 (pair (lit %py-mklist) (%py-group-exprs (%py-group-of t)))
-                (rest toks))))
+                (rest toks)))))
           ((%py-group? t "(")
-            (let ((elems (%py-group-of t)))
-              (if (null? elems)
-                (pair (list (lit %py-mktuple)) (rest toks))
-                (if (%py-has-comma? elems)
-                  (pair
+            ((fn (_ elems)
+                (match
+                  ((eq? elems ()) (pair (list (lit %py-mktuple)) (rest toks)))
+                  ((%py-has-comma? elems) (pair
                     (pair (lit %py-mktuple) (%py-group-exprs elems))
-                    (rest toks))
-                  (pair (%py-expr-of elems) (rest toks))))))
+                    (rest toks)))
+                  (#t (pair (%py-expr-of elems) (rest toks)))))
+              (%py-group-of t)))
           ; `...` -- three `.` operators where a primary belongs.  The
           ; tokenizer pairs nothing on `.` and a pair rule there would have
           ; to be told apart from `1.` and `.5` first; here a `.` cannot
           ; mean attribute access, so the three read unambiguously.
           ((%py-ellipsis? toks) (pair (lit %py-Ellipsis) (rest (rest (rest toks)))))
-          (#t (Err raise (lit syntax) "unexpected token in expression" t)))))))
+          (#t (Err raise (lit syntax) "unexpected token in expression" t))))))))
 
 (def %py-ellipsis?
   (fn (_ toks)
@@ -1867,7 +1897,10 @@
 
 (def %py-del-member?
   (fn (self s names)
-    (if (null? names) #f (if (str=? s (first names)) #t (self s (rest names))))))
+    (match
+      ((eq? names ()) #f)
+      ((str=? s (first names)) #t)
+      (#t (self s (rest names))))))
 
 ; Every name a `del` line unbinds, for the read check above: the names of its
 ; target list (%py-target-names).  A body is a nested token, so the walk
@@ -1875,19 +1908,20 @@
 ; one whose reads have to carry the check.
 (def %py-del-targets
   (fn (self toks acc)
-    (if (null? toks)
-      (python-reverse acc)
-      (let ((t (first toks)))
+    (match ((eq? toks ())
+      (python-reverse acc))
+      (#t (let ((t (first toks)))
         (match
           ((%py-block? t)
             (self (rest toks) (%py-append (python-reverse (self (%py-block-toks t) ())) acc)))
           ((%py-kw? t "del")
-            (let ((sp (%py-line-of (rest toks) ())))
-              (self (rest sp) (%py-target-names (first sp) acc))))
+            ((fn (_ sp)
+                (self (rest sp) (%py-target-names (first sp) acc)))
+              (%py-line-of (rest toks) ())))
           ; `except X as NAME`: the handler unbinds NAME when it ends
           ((%py-kw? t "except")
             (self (rest toks) (%py-except-as-name (rest toks) acc)))
-          (#t (self (rest toks) acc)))))))
+          (#t (self (rest toks) acc))))))))
 
 (python-sweep!)
 ; the name an except clause binds with `as`, onto acc, from the tokens after
@@ -2065,31 +2099,32 @@
 (def %py-name-read
   (fn (_ s)
     (%py-co-name! s)
-    (if (%py-str-seen? s (first %py-class-level))
-      (list (lit %py-cread) (lit %py-crows) s
+    (match
+      ((%py-str-seen? s (first %py-class-level)) (list (lit %py-cread) (lit %py-crows) s
         (list (lit fn) (list (lit _))
-          (if (eq? (first %py-fn-depth) 0)
-            (%py-name-read-outer s)
-            (list (lit %py-global-read) s (list (lit lit) (%py-name->sym s))
-              (list (lit %py-here))))))
-      (%py-name-read-outer s))))
+          (match
+            ((eq? (first %py-fn-depth) 0) (%py-name-read-outer s))
+            (#t (list (lit %py-global-read) s (list (lit lit) (%py-name->sym s))
+              (list (lit %py-here))))))))
+      (#t (%py-name-read-outer s)))))
 (def %py-name-read-outer
   (fn (_ s)
-    (let ((sym (%py-name->sym s)))
-      (match
+    ((fn (_ sym)
+        (match
         ((%py-seen? sym (first %py-own-names)) (%py-def-read s sym (lit %py-local-live)))
         ((%py-seen? sym (first %py-free-names)) (%py-def-read s sym (lit %py-free-live)))
-        ((if (%py-del-member? s (first %py-del-names)) #t
-            (if (%py-del-member? s (first %py-undef-names))
-              (not (%py-seen? sym (first %py-scope-syms)))
-              #f))
+        ((match
+           ((%py-del-member? s (first %py-del-names)) #t)
+           ((%py-del-member? s (first %py-undef-names)) (not (%py-seen? sym (first %py-scope-syms))))
+           (#t #f))
           (list (lit %py-name-live) s sym))
         ((match
            ((not (%py-seen? sym (first %py-module-names))) #f)
            ((%py-seen? sym (first %py-scope-syms)) #f)
            (#t (not (%py-seen? sym (first %py-bound-now)))))
           (list (lit %py-name-live) s sym))
-        (#t sym)))))
+        (#t sym)))
+      (%py-name->sym s))))
 
 ; A def's name is read bare where it is bound for certain, and through check
 ; -- %py-local-live or %py-free-live -- everywhere else; a `del` of it
@@ -2117,16 +2152,52 @@
       ((if (pair? form) (%py-checked-read? form) #f) (list (List ref 2 form)))
       (#t ()))))
 
+; THE BUILTINS ARE FOUND BY THEIR FIRST BYTE.  Every name the parser turns
+; into a symbol is first asked whether it is a builtin, and the table has
+; over a hundred rows: walked whole for each name, that was 3.4M evaluations
+; for the 3,880 names of a 923-line module, the largest single cost of its
+; parse.  The index is the same rows under the byte each name starts with,
+; in the table's order, so the first of two rows for a name still wins.
+(def %py-bi-add
+  (fn (self idx c row)
+    (match
+      ((eq? idx ()) (list (list c row)))
+      ((int= (first (first idx)) c)
+        (pair (pair c (%py-append (rest (first idx)) (list row))) (rest idx)))
+      (#t (pair (first idx) (self (rest idx) c row))))))
+(def %py-bi-build
+  (fn (self rows idx)
+    (match
+      ((eq? rows ()) idx)
+      (#t (self (rest rows)
+            (%py-bi-add idx (char->int (str-byte-ref (first (first rows)) 0)) (first rows)))))))
+(def %py-builtins-index (%py-bi-build python-builtins ()))
+(def %py-bi-bucket
+  (fn (self idx c)
+    (match
+      ((eq? idx ()) ())
+      ((int= (first (first idx)) c) (rest (first idx)))
+      (#t (self (rest idx) c)))))
+(def %py-bi-scan
+  (fn (self rows s)
+    (match
+      ((eq? rows ()) ())
+      ((str=? s (first (first rows))) (first rows))
+      (#t (self (rest rows) s)))))
+; the builtins row for the name S, or ()
+(def %py-builtin-row
+  (fn (_ s)
+    (match
+      ((int= (str-byte-len s) 0) ())
+      (#t (%py-bi-scan (%py-bi-bucket %py-builtins-index (char->int (str-byte-ref s 0))) s)))))
+
 (def %py-name->sym
   (fn (_ s)
-    (def %look
-      (fn (self rows)
-        (if (null? rows)
-          (str->sym (str-append "py-" s))
-          (if (str=? s (first (first rows)))
-            (first (rest (first rows)))
-            (self (rest rows))))))
-    (%look python-builtins)))
+    ((fn (_ row)
+       (match
+         ((eq? row ()) (str->sym (str-append "py-" s)))
+         (#t (first (rest row)))))
+     (%py-builtin-row s))))
 
 ; The way back, for a module's names (python/runtime-flow.x): a py- symbol is
 ; the name after the prefix, and a builtin's own symbol the builtin's name.  A
@@ -2190,11 +2261,10 @@
 
 (def %py-skip-nl
   (fn (self toks)
-    (if (null? toks)
-      toks
-      (if (eq? (%py-label (first toks)) (lit tok-newline))
-        (self (rest toks))
-        toks))))
+    (match
+      ((eq? toks ()) toks)
+      ((eq? (%py-label (first toks)) (lit tok-newline)) (self (rest toks)))
+      (#t toks))))
 
 (def %py-stmts ())
 (def %py-stmt ())
@@ -2224,7 +2294,7 @@
             (self (rest toks)))))
       (#t (self (rest toks))))))
 
-(def %py-block? (fn (_ t) (if (pair? t) (eq? (first t) (lit tok-block)) #f)))
+(def %py-block? (fn (_ t) (match ((pair? t) (eq? (first t) (lit tok-block))) (#t #f))))
 (def %py-block-toks (fn (_ t) (first (rest t))))
 
 (def %py-block
@@ -2296,7 +2366,7 @@
 (def %py-keep
   (fn (self a b)
     (match
-      ((null? a) ())
+      ((eq? a ()) ())
       ((%py-seen? (first a) b) (pair (first a) (self (rest a) b)))
       (#t (self (rest a) b)))))
 
@@ -2317,11 +2387,13 @@
   (fn (_ t) (if (null? (rest t)) #f (eq? (first (rest t)) (lit semi)))))
 (def %py-semi->nl
   (fn (self toks)
-    (if (null? toks) ()
+    (match ((eq? toks ()) ())
       ; MARKED: (tok-newline semi), so a header line's one-line body --
       ; `for x in y: a; b` -- still runs to the real newline
-      (pair (if (%py-op-is? (first toks) ";") (list (lit tok-newline) (lit semi)) (first toks))
-        (self (rest toks))))))
+      (#t (pair (match
+              ((%py-op-is? (first toks) ";") (list (lit tok-newline) (lit semi)))
+              (#t (first toks)))
+        (self (rest toks)))))))
 
 (python-sweep!)
 ; --- variable annotations ------------------------------------------------------
@@ -2379,9 +2451,11 @@
 (def %py-ann-stmt
   (fn (self toks acc)
     (match
-      ((null? toks) (pair acc ()))
-      ((if (eq? (%py-label (first toks)) (lit tok-newline)) #t
-         (if (%py-op-is? (first toks) ";") #t (%py-block? (first toks))))
+      ((eq? toks ()) (pair acc ()))
+      ((match
+         ((eq? (%py-label (first toks)) (lit tok-newline)) #t)
+         ((%py-op-is? (first toks) ";") #t)
+         (#t (%py-block? (first toks))))
         (pair (pair (first toks) acc) (rest toks)))
       (#t (self (rest toks) (pair (first toks) acc))))))
 (def %py-ann-end?
@@ -2933,8 +3007,12 @@
         ((%py-kw? t "%local") (pair () (rest (rest toks))))
         ; a class body's annotation, met outside the body's own statements
         ((%py-kw? t "%annotate") (pair () (rest (%py-exprlist (rest (rest toks))))))
-        ((%py-kw? t "break") (pair (list (lit %py-break) ()) (rest toks)))
-        ((%py-kw? t "continue") (pair (list (lit %py-continue) ()) (rest toks)))
+        ((%py-kw? t "break")
+          (%seq (%set-first! %py-escapes (int+ (first %py-escapes) 1))
+            (pair (list (lit %py-break) ()) (rest toks))))
+        ((%py-kw? t "continue")
+          (%seq (%set-first! %py-escapes (int+ (first %py-escapes) 1))
+            (pair (list (lit %py-continue) ()) (rest toks))))
         ; a target list and an `=` (%py-assign-stmt): `x = v`, `a, b = v`,
         ; `(a, *b) = v`, `x[i] = y = v`
         ((not (null? (%py-assign-split toks))) (%py-assign-stmt toks))
@@ -3093,30 +3171,52 @@
 
 (def %py-sym-in?
   (fn (self syms sym)
-    (if (not (pair? syms)) #f
-      (if (eq? (first syms) sym) #t (self (rest syms) sym)))))
+    (match
+      ((pair? syms)
+        (match ((eq? (first syms) sym) #t) (#t (self (rest syms) sym))))
+      (#t #f))))
 
 ; A form that BINDS the name -- the only `fn` this ever meets with the name in
 ; its parameters is a nested loop's own wrapper, and that is precisely the
 ; occurrence this loop must not claim.
 (def %py-shadows?
   (fn (_ form sym)
-    (if (eq? (first form) (lit fn))
-      (if (pair? (rest form)) (%py-sym-in? (first (rest form)) sym) #f)
-      #f)))
+    (match
+      ((eq? (first form) (lit fn))
+        (match ((pair? (rest form)) (%py-sym-in? (first (rest form)) sym)) (#t #f)))
+      (#t #f))))
 
 (def %py-free-ref?
   (fn (self form sym)
     (match
-      ((not (pair? form)) (eq? form sym))
-      ((%py-shadows? form sym) #f)
-      (#t (if (self (first form) sym) #t (self (rest form) sym))))))
+      ((pair? form)
+        (match
+          ((%py-shadows? form sym) #f)
+          ((self (first form) sym) #t)
+          (#t (self (rest form) sym))))
+      (#t (eq? form sym)))))
+
+; A BODY WITH NO BREAK OR CONTINUE IN IT IS NOT WALKED TO FIND ONE.  Every
+; loop asks this of its body and every def and module of the whole of
+; theirs, a walk of the compiled forms each time: 231,000 steps for a
+; 923-line module, nearly all of them over bodies that say neither word.
+; %py-escapes counts the `break` and `continue` statements compiled so far
+; in the def being compiled -- the module's, outside any -- and a def starts
+; its own count at zero and hands the outer one back when it closes.  The
+; count only grows inside a scope, so zero means no form of this scope can
+; hold one, and anything else falls through to the walk as before.
+(def %py-escapes (pair 0 ()))
+(def %py-escape-free?
+  (fn (_ form sym)
+    (match
+      ((int= (first %py-escapes) 0) #f)
+      (#t (%py-free-ref? form sym)))))
 
 ; %py-escape, not the raw call/cc: an escape must run the cleanup it is about
 ; to jump over (python/runtime.x, "Unwinding on the way out").
 (def %py-wrap-escape
   (fn (_ form sym)
-    (if (%py-free-ref? form sym)
+    (if (%py-escape-free? form sym)
       (list (lit %py-escape) (list (lit fn) (list (lit _) sym) form))
       form)))
 
@@ -3124,9 +3224,9 @@
 ; outside one.  CPython words the two cases differently; so does this.
 (def %py-check-escapes
   (fn (_ body)
-    (if (%py-free-ref? body (lit %py-break))
+    (if (%py-escape-free? body (lit %py-break))
       (Err raise (lit syntax) "'break' outside loop" ())
-      (if (%py-free-ref? body (lit %py-continue))
+      (if (%py-escape-free? body (lit %py-continue))
         (Err raise (lit syntax) "'continue' not properly in loop" ())
         body))))
 
@@ -3167,7 +3267,7 @@
   (fn (_ loop els)
     (match
       ((null? els) (%py-wrap-escape loop (lit %py-break)))
-      ((not (%py-free-ref? loop (lit %py-break))) (list (lit %seq) loop els))
+      ((not (%py-escape-free? loop (lit %py-break))) (list (lit %seq) loop els))
       (#t
         (list (lit if)
           (list (lit null?)
@@ -3604,9 +3704,11 @@
 (def %py-co-open (fn (_) (list (pair () ()) (pair () ()) (pair () ()))))
 (def %py-co-push!
   (fn (_ k v)
-    (let ((c (first %py-co)))
-      (if (null? c) ()
-        (let ((cell (List ref k c))) (%set-first! cell (pair v (first cell))))))))
+    ((fn (_ c)
+        (match
+          ((eq? c ()) ())
+          (#t ((fn (_ cell) (%set-first! cell (pair v (first cell)))) (List ref k c)))))
+      (first %py-co))))
 ; A str literal's value, for co_consts; an f-string is no constant
 (def %py-co-text!
   (fn (_ ts)
@@ -3616,11 +3718,15 @@
 ; it: a global or a builtin, as co_names lists them
 (def %py-co-name!
   (fn (_ s)
-    (if (if (null? (first %py-co)) #t (eq? (first %py-fn-depth) 0)) ()
-      (let ((sym (%py-name->sym s)))
-        (if (if (%py-seen? sym (first %py-scope-syms)) #t (%py-seen? sym (first %py-free-names)))
-          ()
-          (%py-co-push! 2 s))))))
+    (match
+      ((match ((eq? (first %py-co) ()) #t) (#t (eq? (first %py-fn-depth) 0))) ())
+      (#t ((fn (_ sym)
+              (match
+                ((match
+                   ((%py-seen? sym (first %py-scope-syms)) #t)
+                   (#t (%py-seen? sym (first %py-free-names)))) ())
+                (#t (%py-co-push! 2 s))))
+            (%py-name->sym s))))))
 ; The record's tail: (FIRSTLINE LINES CONSTS NAMES), each list in order, the
 ; consts and names once each
 (def %py-co-close
@@ -3630,7 +3736,7 @@
       (%py-co-once (python-reverse (first (List ref 2 c))) () (fn (_ a b) (Str8 =? a b))))))
 (def %py-co-has?
   (fn (self l v same?)
-    (if (null? l) #f (if (same? (first l) v) #t (self (rest l) v same?)))))
+    (match ((eq? l ()) #f) ((same? (first l) v) #t) (#t (self (rest l) v same?)))))
 (def %py-co-once
   (fn (self l acc same?)
     (if (null? l) (python-reverse acc)
@@ -4115,12 +4221,12 @@
 (def %py-postfix-skip
   (fn (self ts)
     (match
-      ((null? ts) ts)
+      ((eq? ts ()) ts)
       ((%py-group? (first ts) "[") (self (rest ts)))
       ((%py-group? (first ts) "(") (self (rest ts)))
-      ((if (%py-op-is? (first ts) ".")
-          (if (null? (rest ts)) #f (eq? (%py-label (first (rest ts))) (lit tok-name)))
-          #f)
+      ((match
+         ((%py-op-is? (first ts) ".") (match ((eq? (rest ts) ()) #f) (#t (eq? (%py-label (first (rest ts))) (lit tok-name)))))
+         (#t #f))
         (self (rest (rest ts))))
       (#t ts))))
 
@@ -4128,26 +4234,29 @@
 ; its postfixes, a ( ) or [ ] of targets, or a group with postfixes after it.
 (def %py-target-skip
   (fn (self ts)
-    (if (null? ts) %py-no-target
-      (let ((t (first ts)))
-        (match
+    (match
+      ((eq? ts ()) %py-no-target)
+      (#t ((fn (_ t)
+              (match
           ((%py-op-is? t "*") (self (rest ts)))
           ((eq? (%py-label t) (lit tok-name)) (%py-postfix-skip (rest ts)))
-          ((if (%py-group? t "(") #t (%py-group? t "["))
+          ((match ((%py-group? t "(") #t) (#t (%py-group? t "[")))
             (match
               ((%py-postfix-next? (rest ts)) (%py-postfix-skip (rest ts)))
               ((%py-targets-exact? (%py-group-of t)) (rest ts))
               (#t %py-no-target)))
-          (#t %py-no-target))))))
+          (#t %py-no-target)))
+            (first ts))))))
 ; past a target list: targets between commas, and a trailing comma
 (def %py-targets-skip
   (fn (self ts)
-    (let ((r (%py-target-skip ts)))
-      (match
+    ((fn (_ r)
+        (match
         ((same? r %py-no-target) r)
-        ((%py-op-is? (if (null? r) () (first r)) ",")
-          (if (%py-target-start? (rest r)) (self (rest r)) (rest r)))
-        (#t r)))))
+        ((%py-op-is? (match ((eq? r ()) ()) (#t (first r))) ",")
+          (match ((%py-target-start? (rest r)) (self (rest r))) (#t (rest r))))
+        (#t r)))
+      (%py-target-skip ts))))
 (def %py-target-start?
   (fn (_ ts)
     (if (null? ts) #f
@@ -4166,14 +4275,17 @@
 ; (target-tokens . tokens-after-the-=) when toks begin `target-list =`, else ()
 (def %py-assign-split
   (fn (_ toks)
-    (let ((r (%py-targets-skip toks)))
-      (if (if (same? r %py-no-target) #f (%py-op-is? (if (null? r) () (first r)) "="))
-        (pair (%py-before toks r) (rest r))
-        ()))))
+    ((fn (_ r)
+        (match
+          ((match
+             ((same? r %py-no-target) #f)
+             (#t (%py-op-is? (match ((eq? r ()) ()) (#t (first r))) "="))) (pair (%py-before toks r) (rest r)))
+          (#t ())))
+      (%py-targets-skip toks))))
 ; the tokens of toks ahead of its tail r
 (def %py-before
   (fn (self toks r)
-    (if (same? toks r) () (pair (first toks) (self (rest toks) r)))))
+    (match ((same? toks r) ()) (#t (pair (first toks) (self (rest toks) r))))))
 
 ; The names a target list binds, from its tokens, onto acc: a name standing
 ; alone, in any ( ) or [ ] of targets, starred or not.  A name with a postfix
@@ -4445,7 +4557,9 @@
             (%set-first! %py-async-def ())
             (%set-first! %py-in-async (first %py-async-me))
             (let ((outer-self (first %py-current-self)) (outer-frame (first %py-frame-name))
-                  (outer-co (first %py-co)) (co (%py-co-open)) (def-line (first %py-cur-line)))
+                  (outer-co (first %py-co)) (co (%py-co-open)) (def-line (first %py-cur-line))
+                  (outer-escapes (first %py-escapes)))
+              (%set-first! %py-escapes 0)
               (%set-first! %py-current-self (if (null? syms) () (first syms)))
               (%set-first! %py-frame-name (%py-val name))
               (%set-first! %py-co co)
@@ -4551,6 +4665,7 @@
                   (%set-first! %py-current-self outer-self)
                   (%set-first! %py-frame-name outer-frame)
                   (%set-first! %py-co outer-co)
+                  (%set-first! %py-escapes outer-escapes)
                   (%set-first! %py-in-async %py-async-outer)
                   ; the name is bound for the statements after this one
                   (%py-bound! (list (%py-name->sym (%py-val name))))
@@ -4571,23 +4686,28 @@
 ; block is not read; one written on its header line ends at the newline.
 (def %py-decls-of
   (fn (self toks skip gs ns)
-    (if (null? toks) (pair gs ns)
-      (let ((t (first toks)))
-        (match
-          ((if skip #f (%py-kw? t "global"))
-            (let ((sp (%py-line-of (rest toks) ())))
-              (self (rest sp) skip (%py-decl-names (first sp) gs) ns)))
-          ((if skip #f (%py-kw? t "nonlocal"))
-            (let ((sp (%py-line-of (rest toks) ())))
-              (self (rest sp) skip gs (%py-decl-names (first sp) ns))))
-          ((if (%py-kw? t "def") #t (%py-kw? t "class")) (self (rest toks) #t gs ns))
+    (match
+      ((eq? toks ()) (pair gs ns))
+      (#t ((fn (_ t)
+              (match
+          ((match (skip #f) (#t (%py-kw? t "global")))
+            ((fn (_ sp)
+                (self (rest sp) skip (%py-decl-names (first sp) gs) ns))
+              (%py-line-of (rest toks) ())))
+          ((match (skip #f) (#t (%py-kw? t "nonlocal")))
+            ((fn (_ sp)
+                (self (rest sp) skip gs (%py-decl-names (first sp) ns)))
+              (%py-line-of (rest toks) ())))
+          ((match ((%py-kw? t "def") #t) (#t (%py-kw? t "class"))) (self (rest toks) #t gs ns))
           ((eq? (%py-label t) (lit tok-newline)) (self (rest toks) #f gs ns))
           ((%py-block? t)
-            (if skip
-              (self (rest toks) #f gs ns)
-              (let ((in (self (%py-block-toks t) #f gs ns)))
-                (self (rest toks) #f (first in) (rest in)))))
-          (#t (self (rest toks) skip gs ns)))))))
+            (match
+              (skip (self (rest toks) #f gs ns))
+              (#t ((fn (_ in)
+                      (self (rest toks) #f (first in) (rest in)))
+                    (self (%py-block-toks t) #f gs ns)))))
+          (#t (self (rest toks) skip gs ns))))
+            (first toks))))))
 (def %py-decl-names
   (fn (self ts acc)
     (match
@@ -4627,19 +4747,21 @@
 ; the rest of its header line.
 (def %py-has-yield?
   (fn (self toks skip-block)
-    (if (null? toks) #f
-      (let ((t (first toks)))
+    (match ((eq? toks ()) #f)
+      (#t (let ((t (first toks)))
         (match
-          ((if skip-block #f (%py-kw? t "yield")) #t)
-          ((if (%py-kw? t "def") #t (%py-kw? t "class"))
+          ((match (skip-block #f) (#t (%py-kw? t "yield"))) #t)
+          ((match ((%py-kw? t "def") #t) (#t (%py-kw? t "class")))
             (self (rest toks) #t))
           ; a def written on its header line ends there, and takes its yield
           ((eq? (%py-label t) (lit tok-newline)) (self (rest toks) #f))
           ((eq? (%py-label t) (lit tok-group))
-            (if (self (%py-group-of t) #f) #t (self (rest toks) skip-block)))
+            (match ((self (%py-group-of t) #f) #t) (#t (self (rest toks) skip-block))))
           ((%py-block? t)
-            (if (if skip-block #f (self (%py-block-toks t) #f)) #t (self (rest toks) #f)))
-          (#t (self (rest toks) skip-block)))))))
+            (match
+              ((match (skip-block #f) (#t (self (%py-block-toks t) #f))) #t)
+              (#t (self (rest toks) #f))))
+          (#t (self (rest toks) skip-block))))))))
 
 ; a let's bindings: each of syms to the form v
 (def %py-lets
@@ -4650,11 +4772,10 @@
 
 (def %py-minus
   (fn (self syms drop)
-    (if (null? syms)
-      ()
-      (if (%py-seen? (first syms) drop)
-        (self (rest syms) drop)
-        (pair (first syms) (self (rest syms) drop))))))
+    (match
+      ((eq? syms ()) ())
+      ((%py-seen? (first syms) drop) (self (rest syms) drop))
+      (#t (pair (first syms) (self (rest syms) drop))))))
 
 ; ASSIGNMENT IS set!, AND EVERY TARGET IS HOISTED TO A def FIRST.
 ;
@@ -4702,13 +4823,10 @@
 ; know them, or it would emit a NameError shim for `while`.
 (def %py-str-seen?
   (fn (self x lst)
-    (if (null? lst) #f
-      (if (str=? x (first lst)) #t (self x (rest lst))))))
-
-(def %py-builtin-name?
-  (fn (self s rows)
-    (if (null? rows) #f
-      (if (str=? s (first (first rows))) #t (self s (rest rows))))))
+    (match
+      ((eq? lst ()) #f)
+      ((str=? x (first lst)) #t)
+      (#t (self x (rest lst))))))
 
 ; Every name the program MENTIONS, as text.
 ; DESCENDS INTO GROUPS.  A bracketed run is one token now, so a scan that only
@@ -4716,17 +4834,18 @@
 ; check would shim a name the program plainly uses.
 (def %py-mentioned
   (fn (self toks acc)
-    (if (null? toks)
-      (python-reverse acc)
-      (let ((t (first toks)))
-        (match
+    (match
+      ((eq? toks ()) (python-reverse acc))
+      (#t ((fn (_ t)
+              (match
           ((eq? (%py-label t) (lit tok-name))
             (self (rest toks) (pair (%py-val t) acc)))
           ((eq? (%py-label t) (lit tok-group))
             (self (rest toks) (%py-append (python-reverse (self (%py-group-of t) ())) acc)))
           ((%py-block? t)
             (self (rest toks) (%py-append (python-reverse (self (%py-block-toks t) ())) acc)))
-          (#t (self (rest toks) acc)))))))
+          (#t (self (rest toks) acc))))
+            (first toks))))))
 
 ; past a `.` and the attribute name after it
 (def %py-attr-skip
@@ -4784,9 +4903,9 @@
 
 (def %py-assign-targets
   (fn (self toks acc)
-    (if (null? toks)
-      (python-reverse acc)
-      (let ((t (first toks)))
+    (match ((eq? toks ())
+      (python-reverse acc))
+      (#t (let ((t (first toks)))
         ; DESCEND INTO BLOCKS.  `if x:` then `y = 1` binds y at MODULE level in
         ; Python, and the body is a nested token now -- a scan that stayed at
         ; the top level would hoist nothing from any compound statement.  Def
@@ -4795,23 +4914,27 @@
           ((%py-block? t)
             (self (rest toks) (%py-append (python-reverse (self (%py-block-toks t) ())) acc)))
           ((%py-for-target? toks)
-            (let ((u (%py-for-names (rest toks) ())))
-              (self (rest u) (%py-append (python-reverse (%py-syms-of (first u) ())) acc))))
+            ((fn (_ u)
+                (self (rest u) (%py-append (python-reverse (%py-syms-of (first u) ())) acc)))
+              (%py-for-names (rest toks) ())))
           ((%py-kw? t "%local")
             (self (rest (rest toks))
               (pair (%py-name->sym (%py-val (first (rest toks)))) acc)))
           ((%py-block? t)
             (self (rest toks) (%py-append (python-reverse (self (%py-block-toks t) ())) acc)))
           ; the names a target list binds: `a, (b, *c) = ...`, `x = y = ...`
-          ((not (null? (%py-assign-split toks)))
-            (let ((u (%py-assign-split toks)))
-              (self (rest u)
-                (%py-append (%py-syms-of (%py-target-names (first u) ()) ()) acc))))
+          ((not (eq? (%py-assign-split toks) ()))
+            ((fn (_ u)
+                (self (rest u)
+                (%py-append (%py-syms-of (%py-target-names (first u) ()) ()) acc)))
+              (%py-assign-split toks)))
           ((%py-kw? t "class")
-            (let ((n (if (null? (rest toks)) () (first (rest toks)))))
-              (self (rest (rest toks))
-                (if (eq? (%py-label n) (lit tok-name))
-                  (pair (%py-name->sym (%py-val n)) acc) acc))))
+            ((fn (_ n)
+                (self (rest (rest toks))
+                (match
+                  ((eq? (%py-label n) (lit tok-name)) (pair (%py-name->sym (%py-val n)) acc))
+                  (#t acc))))
+              (match ((eq? (rest toks) ()) ()) (#t (first (rest toks))))))
           ((%py-as-target? toks)
             (self (rest (rest toks))
               (pair (%py-name->sym (%py-val (first (rest toks)))) acc)))
@@ -4819,14 +4942,14 @@
           ; `obj.x += 1` binds no x, and a lambda's parameters are its own
           ((%py-op-is? t ".") (self (%py-attr-skip toks) acc))
           ((%py-kw? t "lambda") (self (%py-lambda-body-skip (%py-lambda-skip (rest toks))) acc))
-          ((if (eq? (%py-label t) (lit tok-name))
-                (%py-assign-op? (if (null? (rest toks)) () (first (rest toks))))
-                #f)
+          ((match
+             ((eq? (%py-label t) (lit tok-name)) (%py-assign-op? (match ((eq? (rest toks) ()) ()) (#t (first (rest toks))))))
+             (#t #f))
             (self (rest toks) (pair (%py-name->sym (%py-val t)) acc)))
           ((eq? (%py-label t) (lit tok-group))
             (self (rest toks)
               (%py-append (%py-strs->syms (%py-walrus-names (%py-group-of t) ())) acc)))
-          (#t (self (rest toks) acc)))))))
+          (#t (self (rest toks) acc))))))))
 
 (python-sweep!)
 ; THE NAMES A SCOPE'S def AND import STATEMENTS BIND, at any depth of its
@@ -4838,19 +4961,23 @@
 ; block binds the name the rest of the module reads (python-parse).
 (def %py-stmt-binds
   (fn (self toks acc)
-    (if (null? toks)
-      (python-reverse acc)
-      (let ((t (first toks)))
-        (match
+    (match
+      ((eq? toks ()) (python-reverse acc))
+      (#t ((fn (_ t)
+              (match
           ((%py-block? t)
             (self (rest toks) (python-rev-onto (self (%py-block-toks t) ()) acc)))
           ((%py-kw? t "def")
-            (let ((n (if (null? (rest toks)) () (first (rest toks)))))
-              (self (%py-skip-def (rest toks) 0)
-                (if (eq? (%py-label n) (lit tok-name)) (pair (%py-name->sym (%py-val n)) acc) acc))))
+            ((fn (_ n)
+                (self (%py-skip-def (rest toks) 0)
+                (match
+                  ((eq? (%py-label n) (lit tok-name)) (pair (%py-name->sym (%py-val n)) acc))
+                  (#t acc))))
+              (match ((eq? (rest toks) ()) ()) (#t (first (rest toks))))))
           ((%py-kw? t "class") (self (%py-skip-def (rest toks) 0) acc))
           ((%py-kw? t "import") (self (rest toks) (%py-import-binds (rest toks) acc)))
-          (#t (self (rest toks) acc)))))))
+          (#t (self (rest toks) acc))))
+            (first toks))))))
 
 ; What an import list binds: each `NAME.NAME...` its head, or with `as` the
 ; name after it, the items separated by commas.
@@ -4881,18 +5008,20 @@
 ; The name after `as` in an except clause.
 (def %py-as-target?
   (fn (_ toks)
-    (if (%py-kw? (if (null? toks) () (first toks)) "as")
-      (if (eq? (%py-label (if (null? (rest toks)) () (first (rest toks)))) (lit tok-name))
-        #t #f)
-      #f)))
+    (match
+      ((%py-kw? (match ((eq? toks ()) ()) (#t (first toks))) "as") (match
+         ((eq? (%py-label (match ((eq? (rest toks) ()) ()) (#t (first (rest toks))))) (lit tok-name)) #t)
+         (#t #f)))
+      (#t #f))))
 
 ; A `for` target binds its name as surely as an assignment does.
 (def %py-for-target?
   (fn (_ toks)
-    (if (%py-kw? (if (null? toks) () (first toks)) "for")
-      (if (%py-for-start? (if (null? (rest toks)) () (first (rest toks))))
-        #t #f)
-      #f)))
+    (match
+      ((%py-kw? (match ((eq? toks ()) ()) (#t (first toks))) "for") (match
+         ((%py-for-start? (match ((eq? (rest toks) ()) ()) (#t (first (rest toks))))) #t)
+         (#t #f)))
+      (#t #f))))
 
 ; `=`, any augmented form, or `:=`: all of them bind the name.
 (def %py-assign-op?
@@ -4907,14 +5036,15 @@
 ; nothing, so only `:=` counts here.
 (def %py-walrus-names
   (fn (self toks acc)
-    (if (null? toks)
-      acc
-      (let ((t (first toks)))
-        (match
+    (match
+      ((eq? toks ()) acc)
+      (#t ((fn (_ t)
+              (match
           ((eq? (%py-label t) (lit tok-group)) (self (rest toks) (self (%py-group-of t) acc)))
           ((%py-kw? t "lambda") (self (%py-lambda-body-skip (%py-lambda-skip (rest toks))) acc))
           ((%py-walrus-at? toks) (self (rest toks) (pair (%py-val t) acc)))
-          (#t (self (rest toks) acc)))))))
+          (#t (self (rest toks) acc))))
+            (first toks))))))
 
 ; Hand-rolled rather than reaching for List: `member?` is not a static there,
 ; and a wrong method name fails at RUN time in a form this file generates,
@@ -4927,8 +5057,10 @@
 
 (def %py-seen?
   (fn (self x lst)
-    (if (null? lst) #f
-      (if (eq? x (first lst)) #t (self x (rest lst))))))
+    (match
+      ((eq? lst ()) #f)
+      ((eq? x (first lst)) #t)
+      (#t (self x (rest lst))))))
 
 ; The symbols of a target list.  `None += 1` names None, which reads as its
 ; value (%py-target-sym), and the assignment refuses it when it is compiled;
@@ -4957,18 +5089,16 @@
 ; are, not copied first.
 (def %py-undefined
   (fn (self names bound acc)
-    (if (null? names)
-      (python-reverse acc)
-      (let ((n (first names)))
+    (match ((eq? names ())
+      (python-reverse acc))
+      (#t (let ((n (first names)))
         (python-gc-tick!)
         ; no keyword test: a keyword token has a label of its own and is never a
         ; mentioned NAME (python/tokens.x, PY-KEYWORD)
-        (if (if (%py-str-seen? n bound) #t
-              (%py-builtin-name? n python-builtins))
-          (self (rest names) bound acc)
-          (if (%py-str-seen? n acc)
-            (self (rest names) bound acc)
-            (self (rest names) bound (pair n acc))))))))
+        (match
+          ((match ((%py-str-seen? n bound) #t) (#t (pair? (%py-builtin-row n)))) (self (rest names) bound acc))
+          ((%py-str-seen? n acc) (self (rest names) bound acc))
+          (#t (self (rest names) bound (pair n acc)))))))))
 
 ; CONDITIONAL, and the REPL is why.  Each interactive line is its own parse,
 ; so an unconditional shim for a name this LINE does not bind would clobber a
@@ -5055,6 +5185,7 @@
     (%set-first! %py-cur-line 1)
     (%set-first! %py-frame-name ())
     (%set-first! %py-co ())
+    (%set-first! %py-escapes 0)
     (%set-first! %py-echo-on (first %py-echo-next))
     (%set-first! %py-echo-next #f)
     (if (%py-first-line-indented? src 0 (python-byte-len src))
