@@ -1668,7 +1668,7 @@
     ; before anything is built.  The result is never called -- a direct call to
     ; an analyser state is outside the contract.
     (compile-asm
-      (lit (fn (me buffer score chr) (if (int= chr 32) me k)))
+      (lit (fn (me buffer score chr) (if (= chr 32) me k)))
       (list (pair (lit k) 1))
       #t)
     ; each state rooted as it is made -- see %py-jit-states
@@ -1682,23 +1682,23 @@
     (def wsc
       (jc
         (lit (fn (me buffer score chr)
-          (if (or (int= chr 32) (int= chr 9) (int= chr 12))
+          (if (or (= chr 32) (= chr 9) (= chr 12))
             me
             (%seq (%buffer-unread buffer) (%score-set score -1 buffer)))))
         ()))
     (def cb
       (jc
         (lit (fn (me buffer score chr)
-          (if (int= chr 10)
+          (if (= chr 10)
             (%seq (%buffer-unread buffer) (%score-set score -1 buffer))
             me)))
         ()))
     (def bws
       (jc
         (lit (fn (me buffer score chr)
-          (if (or (int= chr 32) (int= chr 9))
+          (if (or (= chr 32) (= chr 9))
             me
-            (if (or (int= chr 10) (int= chr 35))
+            (if (or (= chr 10) (= chr 35))
               (%seq (%buffer-unread buffer) (%score-set score -1 buffer))
               ()))))
         ()))
@@ -1707,7 +1707,7 @@
         (lit (fn (me buffer score chr)
           (if (or (and (>= chr 97) (<= chr 122))
                   (and (>= chr 65) (<= chr 90))
-                  (int= chr 95)
+                  (= chr 95)
                   (and (>= chr 48) (<= chr 57))
                   (< chr 0)
                   (>= chr 128))
@@ -1717,9 +1717,9 @@
     (def nexpd
       (jc
         (list (lit fn) (lit (me buffer score chr))
-          (list (lit if) (lit (or (and (>= chr 48) (<= chr 57)) (int= chr 95)))
+          (list (lit if) (lit (or (and (>= chr 48) (<= chr 57)) (= chr 95)))
             (lit me)
-            (list (lit if) (lit (or (int= chr 106) (int= chr 74)))
+            (list (lit if) (lit (or (= chr 106) (= chr 74)))
               (%py-jit-accept 3)
               (%py-jit-unread-accept 2))))
         ()))
@@ -1733,7 +1733,7 @@
         (lit (fn (_ buffer score chr)
           (if (and (>= chr 48) (<= chr 57))
             k
-            (if (or (int= chr 43) (int= chr 45)) f ()))))
+            (if (or (= chr 43) (= chr 45)) f ()))))
         (list (pair (lit k) nexpd) (pair (lit f) nexpf))))
     ; NESTED IFS, NOT MATCH, in every compiled state from here down: the
     ; assembler lane has no match and REFUSES the form ("unsupported form:
@@ -1744,23 +1744,23 @@
     (def nfrac
       (jc
         (list (lit fn) (lit (me buffer score chr))
-          (list (lit if) (lit (or (and (>= chr 48) (<= chr 57)) (int= chr 95)))
+          (list (lit if) (lit (or (and (>= chr 48) (<= chr 57)) (= chr 95)))
             (lit me)
-            (list (lit if) (lit (or (int= chr 101) (int= chr 69)))
+            (list (lit if) (lit (or (= chr 101) (= chr 69)))
               (lit es)
-              (list (lit if) (lit (or (int= chr 106) (int= chr 74)))
+              (list (lit if) (lit (or (= chr 106) (= chr 74)))
                 (%py-jit-accept 3)
                 (%py-jit-unread-accept 2)))))
         (list (pair (lit es) nexps))))
     (def nbody
       (jc
         (list (lit fn) (lit (me buffer score chr))
-          (list (lit if) (lit (or (and (>= chr 48) (<= chr 57)) (int= chr 95)))
+          (list (lit if) (lit (or (and (>= chr 48) (<= chr 57)) (= chr 95)))
             (lit me)
             ; a fraction or exponent marker continues the literal: which
-            (list (lit if) (lit (or (int= chr 46) (or (int= chr 101) (int= chr 69))))
-              (lit (if (int= chr 46) frac es))
-              (list (lit if) (lit (or (int= chr 106) (int= chr 74)))
+            (list (lit if) (lit (or (= chr 46) (or (= chr 101) (= chr 69))))
+              (lit (if (= chr 46) frac es))
+              (list (lit if) (lit (or (= chr 106) (= chr 74)))
                 (%py-jit-accept 3)
                 (%py-jit-unread-accept 1)))))
         (list (pair (lit frac) nfrac) (pair (lit es) nexps))))
@@ -1772,7 +1772,7 @@
     (def nsigned
       (jc
         (lit (fn (_ buffer score chr)
-          (if (int= chr 48)
+          (if (= chr 48)
             zero
             (if (and (>= chr 48) (<= chr 57)) body ()))))
         (list (pair (lit zero) %py-number-zero) (pair (lit body) nbody))))
@@ -1782,48 +1782,48 @@
     (def sqb
       (jc
         (lit (fn (me buffer score chr)
-          (if (int= chr 39)
+          (if (= chr 39)
             (%score-set score 1 buffer)
-            (if (int= chr 92) esc me))))
+            (if (= chr 92) esc me))))
         (list (pair (lit esc) %py-sq-esc))))
     (def dqb
       (jc
         (lit (fn (me buffer score chr)
-          (if (int= chr 34)
+          (if (= chr 34)
             (%score-set score 1 buffer)
-            (if (int= chr 92) esc me))))
+            (if (= chr 92) esc me))))
         (list (pair (lit esc) %py-dq-esc))))
     ; -- entry states: one per type, run at every token start --
     (def e-ws
       (jc
         (lit (fn (_ buffer score chr)
-          (if (or (int= chr 32) (int= chr 9) (int= chr 12))
+          (if (or (= chr 32) (= chr 9) (= chr 12))
             (%seq (%score-set score -1 buffer) k)
             ())))
         (list (pair (lit k) wsc))))
     (def e-comment
       (jc
         (lit (fn (_ buffer score chr)
-          (if (int= chr 35)
+          (if (= chr 35)
             (%seq (%score-set score -1 buffer) k)
             ())))
         (list (pair (lit k) cb))))
     (def e-blank
       (jc
         (lit (fn (_ buffer score chr)
-          (if (int= chr 10) k ())))
+          (if (= chr 10) k ())))
         (list (pair (lit k) bws))))
     (def e-nl
       (jc
         (lit (fn (_ buffer score chr)
-          (if (int= chr 10) k ())))
+          (if (= chr 10) k ())))
         (list (pair (lit k) %py-nl-ws))))
     (def e-name
       (jc
         (lit (fn (_ buffer score chr)
           (if (or (and (>= chr 97) (<= chr 122))
                   (and (>= chr 65) (<= chr 90))
-                  (int= chr 95)
+                  (= chr 95)
                   (< chr 0)
                   (>= chr 128))
             k
@@ -1834,10 +1834,10 @@
         (lit (fn (_ buffer score chr)
           ; a digit: the leading zero has its own state, the rest the body
           (if (and (>= chr 48) (<= chr 57))
-            (if (int= chr 48) zero body)
-            (if (int= chr 46)
+            (if (= chr 48) zero body)
+            (if (= chr 46)
               dotf
-              (if (or (int= chr 43) (int= chr 45)) signed ())))))
+              (if (or (= chr 43) (= chr 45)) signed ())))))
         ; the leading-zero state stays interpreted: it is rare (0x, 0o, 0b
         ; and plain zeros) and hands the digit run back to the compiled body
         (list (pair (lit zero) %py-number-zero) (pair (lit body) nbody)
@@ -1845,31 +1845,31 @@
     (def e-sq
       (jc
         (lit (fn (_ buffer score chr)
-          (if (int= chr 39) k ())))
+          (if (= chr 39) k ())))
         (list (pair (lit k) sqb))))
     (def e-dq
       (jc
         (lit (fn (_ buffer score chr)
-          (if (int= chr 34) k ())))
+          (if (= chr 34) k ())))
         (list (pair (lit k) dqb))))
     (def e-close
       (jc
         (lit (fn (_ buffer score chr)
-          (if (or (int= chr 41) (int= chr 93) (int= chr 125))
+          (if (or (= chr 41) (= chr 93) (= chr 125))
             (%score-set score 1 buffer)
             ())))
         ()))
     (def e-open
       (jc
         (lit (fn (_ buffer score chr)
-          (if (or (int= chr 40) (int= chr 91) (int= chr 123))
+          (if (or (= chr 40) (= chr 91) (= chr 123))
             (%score-set score 1 buffer)
             ())))
         ()))
     ; every character, one long: it runs at every token start, so it is native
     (def e-bad
       (jc
-        (lit (fn (_ buffer score chr) (if (int= chr 10) () (%score-set score -1 buffer))))
+        (lit (fn (_ buffer score chr) (if (= chr 10) () (%score-set score -1 buffer))))
         ()))
     ; -- the second base, same registration order as the interpreted one --
     (def b (Base make-tok))
@@ -2233,7 +2233,7 @@
   (list
     (pair (lit analyse)
       (fn (_ buffer score chr)
-        (match ((int= chr 10) ()) (#t (%score-set score (int- 0 1) buffer)))))
+        (match ((= chr 10) ()) (#t (%score-set score (- 0 1) buffer)))))
     (pair (lit read)
       (fn (_ . args)
         (let ((c (char->int (Str8 ref 0 (buf-tok (first args))))))
