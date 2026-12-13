@@ -90,6 +90,24 @@ def
 1
 ```
 
+### a backslash in a triple-quoted string takes the quote after it
+
+```python
+(python-run "print('''a\\'''b''', \"\"\"c\\\"\"\"d\"\"\")\nprint(repr('''a\\''''), repr(\"\"\"\\\"\"\"\"))\nprint(repr('''\\\\'''), repr(\"\"\"x\\\\\"\"\"))\nprint(repr(r'''a\\'''b'''), repr(r\"\"\"c\\\"\"\"d\"\"\"))\nprint(repr(b'''a\\'''b'''), repr(rb\"\"\"\\\"\"\" \"\"\"))\nprint(repr(f'''{1}\\'''{2}'''), repr(f\"\"\"\\\"{3}\\\"\"\"\"))\ndef g():\n    \"\"\"A docstring with \\\"\"\" inside.\"\"\"\n    return 1\nprint(g.__doc__, g())\ns = '''line one\\\n continued\nit's two\\'s'''\nprint(repr(s))\nprint(len('''\\''''), '''\\'''' == \"'\")\n")
+```
+---
+```output
+a'''b c"""d
+"a'" '"'
+'\\' 'x\\'
+"a\\'''b" 'c\\"""d'
+b"a'''b" b'\\""" '
+"1'''2" '"3"'
+A docstring with """ inside. 1
+"line one continued\nit's two's"
+1 True
+```
+
 ### repr of the printable and control range
 
 ```python
