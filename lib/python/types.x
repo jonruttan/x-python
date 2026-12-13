@@ -86,9 +86,56 @@
 (def %py-t-th-float ())
 (def %py-t-float? (fn (_ v) (eq? (type-of v) %py-t-th-float)))
 
-(def python-list-elems (fn (_ v) (rest (first (python-native-of v)))))
-(def %py-list-set! (fn (_ v new) (%seq (%set-rest! (first (python-native-of v)) new) ())))
+; THE CELL IS (TAIL . ELEMS), AND TAIL IS WHAT MAKES APPEND O(1).  An append
+; used to rebuild the whole element list, and `l += [x]` copied it too, so a
+; loop of N of either was quadratic.  TAIL is the last pair of ELEMS while
+; this list is the only holder of that spine, and nil once anything else may
+; hold it.  A grow with a TAIL hangs fresh pairs on it in place; a grow
+; without one copies the spine first, once, and holds the copy alone.
+;   A READER THAT KEEPS THE ELEMENTS DROPS TAIL.  An iterator, a copy, a
+; slice that shares a suffix, a tuple, the right side of `a + b`: each reads
+; through python-list-elems, which drops it, so the next grow copies and
+; nothing that saw the old spine sees it change.  A read that keeps nothing
+; (a length, a subscript, a repr, a compare) goes through %py-list-peek and
+; leaves TAIL, so it does not cost the append after it a copy.  Every other
+; change hangs a new spine with %py-list-set!, which drops TAIL as well.
+(def %py-list-share (fn (_ c) (do (%set-first! c ()) (rest c))))
+(def python-list-elems (fn (_ v) (%py-list-share (first (python-native-of v)))))
+(def %py-list-peek (fn (_ v) (rest (first (python-native-of v)))))
+(def %py-list-set!
+  (fn (_ v new)
+    (let ((c (first (python-native-of v))))
+      (do (%set-first! c ()) (%set-rest! c new) ()))))
 (def python-list-new (fn (_ elems) (make-instance %py-list (pair () elems))))
+; fresh pairs for the elements L, as (FIRST . LAST), nil for none
+(def %py-spine-hang (fn (_ at x) (let ((p (list x))) (do (%set-rest! at p) p))))
+(def %py-spine-link
+  (fn (self at l) (if (null? l) at (self (%py-spine-hang at (first l)) (rest l)))))
+(def %py-spine-copy
+  (fn (_ l)
+    (if (null? l) () (let ((h (list (first l)))) (pair h (%py-spine-link h (rest l)))))))
+; the cell's last pair, held by the cell alone: copied first when shared
+(def %py-list-tail!
+  (fn (_ c)
+    (match
+      ((not (null? (first c))) (first c))
+      ((null? (rest c)) ())
+      (#t
+        (let ((cp (%py-spine-copy (rest c))))
+          (do (%set-rest! c (first cp)) (%set-first! c (rest cp)) (rest cp)))))))
+; hang the fresh pairs CP, (FIRST . LAST), on the end of v's elements
+(def %py-list-hang!
+  (fn (_ v cp)
+    (if (null? cp)
+      ()
+      (let ((c (first (python-native-of v))))
+        (let ((tl (%py-list-tail! c)))
+          (do
+            (if (null? tl) (%set-rest! c (first cp)) (%set-rest! tl (first cp)))
+            (%set-first! c (rest cp))
+            ()))))))
+(def %py-list-push! (fn (_ v x) (let ((p (list x))) (%py-list-hang! v (pair p p)))))
+(def %py-list-grow! (fn (_ v xs) (%py-list-hang! v (%py-spine-copy xs))))
 (def %py-list-is (fn (_ v) (type? v %py-list)))
 
 ; --- PY-LIST -----------------------------------------------------------------
@@ -139,7 +186,7 @@
                 (List ref k l))))))
       (pair
         (lit iter)
-        (fn (_ self) (%i-make %py-list-step (rest (first self))))))))
+        (fn (_ self) (%i-make %py-list-step (%py-list-share (first self))))))))
 
 ; --- PY-DICT -----------------------------------------------------------------
 ;
@@ -338,7 +385,7 @@
 (%type-push-op %py-list-type (lit +)
   (fn (_ a b)
     (if (if (%py-list-is a) (%py-list-is b) #f)
-      (python-list-new (%py-concat (rest (first a)) (rest (first b))))
+      (python-list-new (%py-concat (rest (first a)) (%py-list-share (first b))))
       (Err raise (lit type) "can only concatenate list to list" ()))))
 
 (%type-push-op %py-list-type (lit *)
