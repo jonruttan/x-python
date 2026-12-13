@@ -158,8 +158,9 @@
               (%py-gc-pace! grew (int* 2 (int- (first %py-gc-next) (first %py-gc-last))) every))))))))
 (def python-gc-ticks!
   (fn (_ k)
-    (let ((t (int+ (first %py-gc-ticks) k)))
-      (if (int< t (first %py-gc-every)) (%set-first! %py-gc-ticks t) (%py-gc-check!)))))
+    ((fn (_ t)
+        (match ((int< t (first %py-gc-every)) (%set-first! %py-gc-ticks t)) (#t (%py-gc-check!))))
+      (int+ (first %py-gc-ticks) k))))
 (def python-gc-tick! (fn (_) (python-gc-ticks! 1)))
 
 ; Reverse-prepend: the accumulate-and-reverse list builder.  Every walk in the bundle
@@ -205,10 +206,10 @@
 ; Append and take, which the parser and the runtime both walk with.
 (def %py-append
   (fn (self a b)
-    (if (null? a) b (pair (first a) (self (rest a) b)))))
+    (match ((eq? a ()) b) (#t (pair (first a) (self (rest a) b))))))
 (def python-take
   (fn (self n l)
-    (if (= n 0) () (if (null? l) () (pair (first l) (self (python-fx- n 1) (rest l)))))))
+    (match ((= n 0) ()) ((eq? l ()) ()) (#t (pair (first l) (self (python-fx- n 1) (rest l)))))))
 
 ; A string's length through the raw byte door, not the Str8 class: the class
 ; call is ~15,000 objects, the primitive is at the floor, and the number

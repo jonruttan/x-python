@@ -179,8 +179,14 @@
 ; --- Character classes -------------------------------------------------------
 ; Nested if, never `or`: operatives expand per evaluation and these run per
 ; character of every token (#343).
+; THE CHARACTER TESTS COMPARE ON THE INT DOORS.  A state is handed a byte's
+; code, a word int the reader made, once for every byte of the source, and
+; the platform's =, < and >= each check for overflow and for the other
+; number types before they compare: profiled on a 923-line module, those
+; checks and the `if`s around them were more of the lexer's evaluation than
+; its own states.
 (def %py-digit?
-  (fn (_ c) (if (>= c 48) (<= c 57) #f)))
+  (fn (_ c) (match ((int< c 48) #f) (#t (int< c 58)))))
 
 ; A NAME MAY HOLD ANY CHARACTER PAST ASCII.  The analyser reads bytes, so every
 ; byte of a utf-8 sequence is one: α is a lead byte and a continuation byte,
@@ -198,33 +204,31 @@
 (def %py-name-start?
   (fn (_ c)
     (match
-      ((>= c 97) (if (<= c 122) #t (>= c 128)))
-      ((= c 95) #t)
-      ((>= c 65) (<= c 90))
-      (#t (< c 0)))))
+      ((int< 96 c) (match ((int< c 123) #t) (#t (int< 127 c))))
+      ((int= c 95) #t)
+      ((int< 64 c) (int< c 91))
+      (#t (int< c 0)))))
 
 (def %py-name-rest?
-  (fn (_ c) (if (%py-name-start? c) #t (%py-digit? c))))
+  (fn (_ c) (match ((%py-name-start? c) #t) (#t (%py-digit? c)))))
 
 ; --- PY-WS: spaces, tabs and form feeds WITHIN a line ------------------------
 ; Not newlines: line structure is Python's grammar, not its whitespace, so
 ; PY-NL owns them.  A form feed is whitespace to CPython too.  Negative score
 ; -- matched and discarded.
-(def %py-ws? (fn (_ c) (match ((= c 32) #t) ((= c 9) #t) (#t (= c 12)))))
+(def %py-ws? (fn (_ c) (match ((int= c 32) #t) ((int= c 9) #t) (#t (int= c 12)))))
 (def %py-ws-continue ())
 (set! %py-ws-continue
   (fn (_ buffer score chr)
-    (if (%py-ws? chr)
-      %py-ws-continue
-      (%seq (%buffer-unread buffer) (%score-set score (- 0 1) buffer)))))
+    (match
+      ((%py-ws? chr) %py-ws-continue)
+      (#t (%seq (%buffer-unread buffer) (%score-set score (int- 0 1) buffer))))))
 
 (def %py-t-ws
   (list
     (pair (lit analyse)
       (fn (_ buffer score chr)
-        (if (%py-ws? chr)
-          (%seq (%score-set score (- 0 1) buffer) %py-ws-continue)
-          ())))))
+        (match ((%py-ws? chr) (%seq (%score-set score (int- 0 1) buffer) %py-ws-continue)) (#t ()))))))
 (%py-tok-type! "PY-WS" %py-t-ws)
 
 ; --- PY-CONT: a backslash that ends a line joins the next one to it ----------
@@ -234,14 +238,14 @@
 ; anything else is not this, and no other analyser takes one outside a string.
 (def %py-cont-nl
   (fn (_ buffer score chr)
-    (if (= chr #\newline)
-      (%seq (%score-set score (- 0 1) buffer) %py-ws-continue)
+    (if (int= chr 10)
+      (%seq (%score-set score (int- 0 1) buffer) %py-ws-continue)
       ())))
 
 (def %py-t-cont
   (list
     (pair (lit analyse)
-      (fn (_ buffer score chr) (if (= chr 92) %py-cont-nl ())))))
+      (fn (_ buffer score chr) (match ((int= chr 92) %py-cont-nl) (#t ()))))))
 (%py-tok-type! "PY-CONT" %py-t-cont)
 
 ; --- PY-COMMENT: # to end of line, discarded ---------------------------------
@@ -250,17 +254,15 @@
 (def %py-comment-body ())
 (set! %py-comment-body
   (fn (_ buffer score chr)
-    (if (= chr #\newline)
-      (%seq (%buffer-unread buffer) (%score-set score (- 0 1) buffer))
-      %py-comment-body)))
+    (match
+      ((int= chr 10) (%seq (%buffer-unread buffer) (%score-set score (int- 0 1) buffer)))
+      (#t %py-comment-body))))
 
 (def %py-t-comment
   (list
     (pair (lit analyse)
       (fn (_ buffer score chr)
-        (if (= chr 35)
-          (%seq (%score-set score (- 0 1) buffer) %py-comment-body)
-          ())))))
+        (match ((int= chr 35) (%seq (%score-set score (int- 0 1) buffer) %py-comment-body)) (#t ()))))))
 (%py-tok-type! "PY-COMMENT" %py-t-comment)
 
 ; --- PY-NL: the newline AND the indentation that follows it ------------------
@@ -334,8 +336,10 @@
 (def %py-ln-count (pair 0 0))
 (def %py-ln-scan
   (fn (self s i end n)
-    (if (> i end) n
-      (self s (+ i 1) end (if (= (char->int (str-byte-ref s i)) 10) (+ n 1) n)))))
+    (match
+      ((int< end i) n)
+      (#t (self s (int+ i 1) end
+            (match ((int= (char->int (str-byte-ref s i)) 10) (int+ n 1)) (#t n)))))))
 (def %py-buf-end (fn (_ buffer) (%ptr-ref-word (%obj->ptr (rest buffer)) %data-off-1)))
 (def %py-line-of-buf
   (fn (_ buffer)
@@ -369,12 +373,12 @@
   (fn (_) (%set-first! %py-ind-error #t)))
 
 (def %py-evs-opens?
-  (fn (self evs) (if (null? evs) #f
-    (if (eq? (first evs) (lit open)) #t (self (rest evs))))))
+  (fn (self evs) (match ((eq? evs ()) #f) ((eq? (first evs) (lit open)) #t) (#t (self (rest evs))))))
 
 (def %py-evs-closes
-  (fn (self evs n) (if (null? evs) n
-    (self (rest evs) (if (eq? (first evs) (lit close)) (+ n 1) n)))))
+  (fn (self evs n) (match
+                     ((eq? evs ()) n)
+                     (#t (self (rest evs) (match ((eq? (first evs) (lit close)) (+ n 1)) (#t n)))))))
 
 (def %py-block-of
   (fn (_ buffer line)
@@ -416,39 +420,37 @@
 (def %py-nl-ws ())
 (set! %py-nl-ws
   (fn (_ buffer score chr)
-    (if (if (= chr #\space) #t (= chr #\tab))
-      %py-nl-ws
-      (if (if (= chr #\newline) #t (= chr 35))
-        ()
-        (%seq (%buffer-unread buffer) (%score-set score 1 buffer))))))
+    (match
+      ((match ((int= chr 32) #t) (#t (int= chr 9))) %py-nl-ws)
+      ((match ((int= chr 10) #t) (#t (int= chr 35))) ())
+      (#t (%seq (%buffer-unread buffer) (%score-set score 1 buffer))))))
 
 (def %py-blank-ws ())
 (set! %py-blank-ws
   (fn (_ buffer score chr)
-    (if (if (= chr #\space) #t (= chr #\tab))
-      %py-blank-ws
-      (if (if (= chr #\newline) #t (= chr 35))
-        (%seq (%buffer-unread buffer) (%score-set score (- 0 1) buffer))
-        ()))))
+    (match
+      ((match ((int= chr 32) #t) (#t (int= chr 9))) %py-blank-ws)
+      ((match ((int= chr 10) #t) (#t (int= chr 35))) (%seq (%buffer-unread buffer) (%score-set score (int- 0 1) buffer)))
+      (#t ()))))
 
 (def %py-t-blank
   (list
     (pair (lit analyse)
       (fn (_ buffer score chr)
-        (if (= chr #\newline) %py-blank-ws ())))))
+        (match ((int= chr 10) %py-blank-ws) (#t ()))))))
 (%py-tok-type! "PY-BLANK" %py-t-blank)
 
 (def %py-t-nl
   (list
     (pair (lit analyse)
       (fn (_ buffer score chr)
-        (if (= chr #\newline) %py-nl-ws ())))
+        (match ((int= chr 10) %py-nl-ws) (#t ()))))
     (pair (lit read)
       (fn (_ . args)
         ; Index 1 skips the newline itself; scan hands back the column and the
         ; end index from one walk, and the column is the half wanted here.
         (def buffer (first args))
-        (if (> (first %py-in-group) 0)
+        (if (int< 0 (first %py-in-group))
           ; inside brackets: whitespace, and the group reader drops it
           (mk-tok-newline ())
           (do
@@ -510,8 +512,10 @@
 ; everything beside it shared.
 (def %py-kw-child
   (fn (self kids c)
-    (if (null? kids) ()
-      (if (= (first (first kids)) c) (rest (first kids)) (self (rest kids) c)))))
+    (match
+      ((eq? kids ()) ())
+      ((int= (first (first kids)) c) (rest (first kids)))
+      (#t (self (rest kids) c)))))
 
 (def %py-kw-replace
   (fn (self kids c node)
@@ -557,12 +561,14 @@
                      (go (rest ks) (pair (pair (first (first ks)) (kw-state (rest (first ks)))) acc))))
                  (rest node) ())))
       (fn (_ buffer score chr)
-        (let ((next (%py-kw-child kids chr)))
-          (if (not (null? next))
-            next
-            (if terminal
-              (if (%py-name-rest? chr) () (%seq (%buffer-unread buffer) (%score-set score 1 buffer)))
-              ())))))))
+        ((fn (_ next)
+            (match
+              ((not (eq? next ())) next)
+              (terminal (match
+                 ((%py-name-rest? chr) ())
+                 (#t (%seq (%buffer-unread buffer) (%score-set score 1 buffer)))))
+              (#t ())))
+          (%py-kw-child kids chr))))))
 
 (def %py-kw-entry (%py-kw-state %py-kw-trie))
 
@@ -583,7 +589,7 @@
 (def %py-kw-namechar-form
   (lit (or (and (>= chr 97) (<= chr 122))
            (and (>= chr 65) (<= chr 90))
-           (or (= chr 95) (and (>= chr 48) (<= chr 57)))
+           (or (int= chr 95) (and (>= chr 48) (<= chr 57)))
            (< chr 0)
            (>= chr 128))))
 (def %py-kw-accept-form
@@ -641,9 +647,9 @@
       (%set-rest! %py-number-end text))))
 (def %py-number-run-into!
   (fn (_ buffer)
-    (if (= (%cell-int buffer) (first %py-number-end))
-      (%py-lex-refuse! (%py-literal-refusal (rest %py-number-end)))
-      ())))
+    (match
+      ((= (%cell-int buffer) (first %py-number-end)) (%py-lex-refuse! (%py-literal-refusal (rest %py-number-end))))
+      (#t ()))))
 ; CPython's word for the literal: hexadecimal, octal, binary, imaginary or
 ; decimal
 (def %py-literal-refusal
@@ -665,15 +671,15 @@
 (def %py-name-body ())
 (set! %py-name-body
   (fn (_ buffer score chr)
-    (if (%py-name-rest? chr)
-      %py-name-body
-      (%seq (%buffer-unread buffer) (%score-set score 1 buffer)))))
+    (match
+      ((%py-name-rest? chr) %py-name-body)
+      (#t (%seq (%buffer-unread buffer) (%score-set score 1 buffer))))))
 
 (def %py-t-name
   (list
     (pair (lit analyse)
       (fn (_ buffer score chr)
-        (if (%py-name-start? chr) %py-name-body ())))
+        (match ((%py-name-start? chr) %py-name-body) (#t ()))))
     (pair (lit read)
       (fn (_ . args)
         (%seq (%py-number-run-into! (first args))
@@ -706,8 +712,8 @@
   (fn (_ buffer score chr)
     (match
       ((%py-digit? chr) %py-number-exp-digits)
-      ((= chr 95) %py-number-exp-digits)
-      ((if (= chr 106) #t (= chr 74)) (%seq (%py-number-label! score 3) (%score-set score 1 buffer)))
+      ((int= chr 95) %py-number-exp-digits)
+      ((if (int= chr 106) #t (int= chr 74)) (%seq (%py-number-label! score 3) (%score-set score 1 buffer)))
       (#t (%seq (%buffer-unread buffer) (%seq (%py-number-label! score 2) (%score-set score 1 buffer)))))))
 
 ; After the `e`: an optional sign, then at least one digit.
@@ -719,25 +725,25 @@
   (fn (_ buffer score chr)
     (if (%py-digit? chr)
       %py-number-exp-digits
-      (if (if (= chr 43) #t (= chr 45)) %py-number-exp-first ()))))
+      (if (if (int= chr 43) #t (int= chr 45)) %py-number-exp-first ()))))
 
 (set! %py-number-frac
   (fn (_ buffer score chr)
     (match
       ((%py-digit? chr) %py-number-frac)
-      ((= chr 95) %py-number-frac)
-      ((if (= chr 101) #t (= chr 69)) %py-number-exp-sign)
-      ((if (= chr 106) #t (= chr 74)) (%seq (%py-number-label! score 3) (%score-set score 1 buffer)))
+      ((int= chr 95) %py-number-frac)
+      ((if (int= chr 101) #t (int= chr 69)) %py-number-exp-sign)
+      ((if (int= chr 106) #t (int= chr 74)) (%seq (%py-number-label! score 3) (%score-set score 1 buffer)))
       (#t (%seq (%buffer-unread buffer) (%seq (%py-number-label! score 2) (%score-set score 1 buffer)))))))
 
 (set! %py-number-body
   (fn (_ buffer score chr)
     (match
       ((%py-digit? chr) %py-number-body)
-      ((= chr 95) %py-number-body)
-      ((= chr 46) %py-number-frac)
-      ((if (= chr 101) #t (= chr 69)) %py-number-exp-sign)
-      ((if (= chr 106) #t (= chr 74)) (%seq (%py-number-label! score 3) (%score-set score 1 buffer)))
+      ((int= chr 95) %py-number-body)
+      ((int= chr 46) %py-number-frac)
+      ((if (int= chr 101) #t (int= chr 69)) %py-number-exp-sign)
+      ((if (int= chr 106) #t (int= chr 74)) (%seq (%py-number-label! score 3) (%score-set score 1 buffer)))
       (#t (%seq (%buffer-unread buffer) (%seq (%py-number-label! score 1) (%score-set score 1 buffer)))))))
 
 ; 0x 0o 0b: a zero, the base letter, then that base's digits (underscores
@@ -749,7 +755,7 @@
           ((%py-digit? chr) #t)
           ((if (>= chr 97) (<= chr 102) #f) #t)
           ((if (>= chr 65) (<= chr 70) #f) #t)
-          (#t (= chr 95)))
+          (#t (int= chr 95)))
       %py-number-based
       (%seq (%buffer-unread buffer) (%seq (%py-number-label! score 4) (%score-set score 1 buffer))))))
 (def %py-number-base-first
@@ -765,12 +771,12 @@
 (def %py-number-zero
   (fn (_ buffer score chr)
     (if (match
-          ((= chr 120) #t)
-          ((= chr 88) #t)
-          ((= chr 111) #t)
-          ((= chr 79) #t)
-          ((= chr 98) #t)
-          (#t (= chr 66)))
+          ((int= chr 120) #t)
+          ((int= chr 88) #t)
+          ((int= chr 111) #t)
+          ((int= chr 79) #t)
+          ((int= chr 98) #t)
+          (#t (int= chr 66)))
       %py-number-base-first
       (%py-number-body buffer score chr))))
 
@@ -800,7 +806,7 @@
 (set! %py-number-signed
   (fn (_ buffer score chr)
     ; a signed zero may open a based literal: -0x10
-    (if (= chr 48) %py-number-zero
+    (if (int= chr 48) %py-number-zero
       (if (%py-digit? chr) %py-number-body ()))))
 
 (def %py-t-number
@@ -808,10 +814,10 @@
     (pair (lit analyse)
       (fn (_ buffer score chr)
         (match
-          ((= chr 48) %py-number-zero)
+          ((int= chr 48) %py-number-zero)
           ((%py-digit? chr) %py-number-body)
-          ((= chr 46) %py-number-dot-first)
-          ((if (= chr 43) #t (= chr 45)) %py-number-signed)
+          ((int= chr 46) %py-number-dot-first)
+          ((match ((int= chr 43) #t) (#t (int= chr 45))) %py-number-signed)
           (#t ()))))
     (pair (lit read)
       (fn (_ . args)
@@ -862,16 +868,14 @@
 (set! %py-sq-esc (fn (_ buffer score chr) %py-sq-body))
 (set! %py-sq-body
   (fn (_ buffer score chr)
-    (if (= chr 39)
-      (%score-set score 1 buffer)
-      (if (= chr 92) %py-sq-esc %py-sq-body))))
+    (match ((int= chr 39) (%score-set score 1 buffer)) ((int= chr 92) %py-sq-esc) (#t %py-sq-body))))
 
 (set! %py-dq-esc (fn (_ buffer score chr) %py-dq-body))
 (set! %py-dq-body
   (fn (_ buffer score chr)
-    (if (= chr 34)
+    (if (int= chr 34)
       (%score-set score 1 buffer)
-      (if (= chr 92) %py-dq-esc %py-dq-body))))
+      (if (int= chr 92) %py-dq-esc %py-dq-body))))
 
 ; The lexeme still carries its quotes and its backslashes; `read` strips the
 ; first and interprets the second.
@@ -1093,14 +1097,14 @@
 (def %py-t-sq
   (list
     (pair (lit analyse)
-      (fn (_ buffer score chr) (if (= chr 39) %py-sq-body ())))
+      (fn (_ buffer score chr) (match ((int= chr 39) %py-sq-body) (#t ()))))
     (pair (lit read) %py-string-read)))
 (%py-tok-type! "PY-SQ" %py-t-sq)
 
 (def %py-t-dq
   (list
     (pair (lit analyse)
-      (fn (_ buffer score chr) (if (= chr 34) %py-dq-body ())))
+      (fn (_ buffer score chr) (match ((int= chr 34) %py-dq-body) (#t ()))))
     (pair (lit read) %py-string-read)))
 (%py-tok-type! "PY-DQ" %py-t-dq)
 
@@ -1128,7 +1132,7 @@
 (def %py-fb-step ())
 (def %py-fb (fn (_ frames) (fn (_ buffer score chr) (%py-fb-step frames buffer score (+ chr 0)))))
 (def %py-fb-quote? (fn (_ c) (if (= c 34) #t (= c 39))))
-(def %py-fb-f? (fn (_ c) (if (= c 102) #t (= c 70))))
+(def %py-fb-f? (fn (_ c) (match ((= c 102) #t) (#t (= c 70)))))
 (def %py-fb-r? (fn (_ c) (if (= c 114) #t (= c 82))))
 (def %py-fb-field (fn (_ p1 p2) (list (lit E) p1 p2)))
 ; Do the codes before a quote, last first, make it an f-string's?  The first
@@ -1170,13 +1174,13 @@
             (match
               ((= chr (first (rest top)))
                 (if (null? below) (%score-set score 1 buffer) (%py-fb below)))
-              ((= chr 92) (%py-fb (pair (list (lit X)) frames)))
-              ((= chr 123) (%py-fb (pair (list (lit E) (lit new) 0) frames)))
+              ((int= chr 92) (%py-fb (pair (list (lit X)) frames)))
+              ((int= chr 123) (%py-fb (pair (list (lit E) (lit new) 0) frames)))
               (#t (%py-fb frames))))
           ((eq? k (lit S))
             (match
               ((= chr (first (rest top))) (%py-fb below))
-              ((= chr 92) (%py-fb (pair (list (lit X)) frames)))
+              ((int= chr 92) (%py-fb (pair (list (lit X)) frames)))
               (#t (%py-fb frames))))
           ; a field or a brace in one
           (#t
@@ -1184,9 +1188,9 @@
                   (p2 (if (eq? k (lit E)) (first (rest (rest top))) 0)))
               (match
                 ; `{{`: the field never opened
-                ((if (eq? p1 (lit new)) (= chr 123) #f) (%py-fb below))
-                ((= chr 123) (%py-fb (pair (list (lit B)) (%py-fb-mark frames k 123 p1))))
-                ((= chr 125) (%py-fb below))
+                ((if (eq? p1 (lit new)) (int= chr 123) #f) (%py-fb below))
+                ((int= chr 123) (%py-fb (pair (list (lit B)) (%py-fb-mark frames k 123 p1))))
+                ((int= chr 125) (%py-fb below))
                 ((%py-fb-quote? chr)
                   (%py-fb-hold frames buffer score chr
                     (%py-fb
@@ -1215,33 +1219,33 @@
 ; or, with a third, a triple-quoted body.
 (def %py-psq-q2
   (fn (_ buffer score chr)
-    (if (= chr 39) %py-tsq-body (%seq (%buffer-unread buffer) (%score-set score 1 buffer)))))
+    (if (int= chr 39) %py-tsq-body (%seq (%buffer-unread buffer) (%score-set score 1 buffer)))))
 (def %py-psq-q1
-  (fn (_ buffer score chr) (if (= chr 39) %py-psq-q2 (%py-sq-body buffer score chr))))
+  (fn (_ buffer score chr) (if (int= chr 39) %py-psq-q2 (%py-sq-body buffer score chr))))
 ; an f-string's: the empty one, a triple, or the nesting body
 (def %py-psq-fq1
   (fn (_ buffer score chr)
-    (if (= chr 39) %py-psq-q2 ((%py-fb (list (list (lit L) 39))) buffer score chr))))
+    (if (int= chr 39) %py-psq-q2 ((%py-fb (list (list (lit L) 39))) buffer score chr))))
 (def %py-psq-fquote
-  (fn (_ buffer score chr) (if (= chr 39) %py-psq-fq1 ())))
+  (fn (_ buffer score chr) (if (int= chr 39) %py-psq-fq1 ())))
 (def %py-psq-quote
-  (fn (_ buffer score chr) (if (= chr 39) %py-psq-q1 ())))
+  (fn (_ buffer score chr) (if (int= chr 39) %py-psq-q1 ())))
 (def %py-psq-after-bf
   (fn (_ buffer score chr)
     (match
-      ((= chr 39) %py-psq-q1)
+      ((int= chr 39) %py-psq-q1)
       ((%py-prefix-r? chr) %py-psq-quote)
       (#t ()))))
 (def %py-psq-after-f
   (fn (_ buffer score chr)
     (match
-      ((= chr 39) %py-psq-fq1)
+      ((int= chr 39) %py-psq-fq1)
       ((%py-prefix-r? chr) %py-psq-fquote)
       (#t ()))))
 (def %py-psq-after-r
   (fn (_ buffer score chr)
     (match
-      ((= chr 39) %py-psq-q1)
+      ((int= chr 39) %py-psq-q1)
       ((%py-fb-f? chr) %py-psq-fquote)
       ((%py-prefix-bf? chr) %py-psq-quote)
       (#t ()))))
@@ -1255,32 +1259,32 @@
       (#t ()))))
 (def %py-pdq-q2
   (fn (_ buffer score chr)
-    (if (= chr 34) %py-tdq-body (%seq (%buffer-unread buffer) (%score-set score 1 buffer)))))
+    (if (int= chr 34) %py-tdq-body (%seq (%buffer-unread buffer) (%score-set score 1 buffer)))))
 (def %py-pdq-q1
-  (fn (_ buffer score chr) (if (= chr 34) %py-pdq-q2 (%py-dq-body buffer score chr))))
+  (fn (_ buffer score chr) (if (int= chr 34) %py-pdq-q2 (%py-dq-body buffer score chr))))
 (def %py-pdq-fq1
   (fn (_ buffer score chr)
-    (if (= chr 34) %py-pdq-q2 ((%py-fb (list (list (lit L) 34))) buffer score chr))))
+    (if (int= chr 34) %py-pdq-q2 ((%py-fb (list (list (lit L) 34))) buffer score chr))))
 (def %py-pdq-fquote
-  (fn (_ buffer score chr) (if (= chr 34) %py-pdq-fq1 ())))
+  (fn (_ buffer score chr) (if (int= chr 34) %py-pdq-fq1 ())))
 (def %py-pdq-quote
-  (fn (_ buffer score chr) (if (= chr 34) %py-pdq-q1 ())))
+  (fn (_ buffer score chr) (if (int= chr 34) %py-pdq-q1 ())))
 (def %py-pdq-after-bf
   (fn (_ buffer score chr)
     (match
-      ((= chr 34) %py-pdq-q1)
+      ((int= chr 34) %py-pdq-q1)
       ((%py-prefix-r? chr) %py-pdq-quote)
       (#t ()))))
 (def %py-pdq-after-f
   (fn (_ buffer score chr)
     (match
-      ((= chr 34) %py-pdq-fq1)
+      ((int= chr 34) %py-pdq-fq1)
       ((%py-prefix-r? chr) %py-pdq-fquote)
       (#t ()))))
 (def %py-pdq-after-r
   (fn (_ buffer score chr)
     (match
-      ((= chr 34) %py-pdq-q1)
+      ((int= chr 34) %py-pdq-q1)
       ((%py-fb-f? chr) %py-pdq-fquote)
       ((%py-prefix-bf? chr) %py-pdq-quote)
       (#t ()))))
@@ -1295,11 +1299,11 @@
 
 ; The letters, and which may follow which: Python pairs r with b or f, in
 ; either case and either order, and u pairs with nothing.
-(def %py-prefix-r? (fn (_ c) (if (= c 114) #t (= c 82))))
-(def %py-prefix-u? (fn (_ c) (if (= c 117) #t (= c 85))))
+(def %py-prefix-r? (fn (_ c) (match ((int= c 114) #t) (#t (int= c 82)))))
+(def %py-prefix-u? (fn (_ c) (match ((int= c 117) #t) (#t (int= c 85)))))
 (def %py-prefix-bf?
   (fn (_ c)
-    (match ((= c 98) #t) ((= c 66) #t) ((= c 102) #t) (#t (= c 70)))))
+    (match ((int= c 98) #t) ((int= c 66) #t) ((int= c 102) #t) (#t (int= c 70)))))
 (def %py-prefix-char?
   (fn (_ c)
     (match
@@ -1372,22 +1376,22 @@
 (def %py-tsq-body ())
 (def %py-tsq-c1 ())
 (def %py-tsq-c2 ())
-(set! %py-tsq-body (fn (_ buffer score chr) (if (= chr 39) %py-tsq-c1 %py-tsq-body)))
-(set! %py-tsq-c1 (fn (_ buffer score chr) (if (= chr 39) %py-tsq-c2 %py-tsq-body)))
+(set! %py-tsq-body (fn (_ buffer score chr) (if (int= chr 39) %py-tsq-c1 %py-tsq-body)))
+(set! %py-tsq-c1 (fn (_ buffer score chr) (if (int= chr 39) %py-tsq-c2 %py-tsq-body)))
 (set! %py-tsq-c2
-  (fn (_ buffer score chr) (if (= chr 39) (%score-set score 1 buffer) %py-tsq-body)))
-(def %py-tsq-o3 (fn (_ buffer score chr) (if (= chr 39) %py-tsq-body ())))
-(def %py-tsq-o2 (fn (_ buffer score chr) (if (= chr 39) %py-tsq-o3 ())))
+  (fn (_ buffer score chr) (if (int= chr 39) (%score-set score 1 buffer) %py-tsq-body)))
+(def %py-tsq-o3 (fn (_ buffer score chr) (if (int= chr 39) %py-tsq-body ())))
+(def %py-tsq-o2 (fn (_ buffer score chr) (if (int= chr 39) %py-tsq-o3 ())))
 
 (def %py-tdq-body ())
 (def %py-tdq-c1 ())
 (def %py-tdq-c2 ())
-(set! %py-tdq-body (fn (_ buffer score chr) (if (= chr 34) %py-tdq-c1 %py-tdq-body)))
-(set! %py-tdq-c1 (fn (_ buffer score chr) (if (= chr 34) %py-tdq-c2 %py-tdq-body)))
+(set! %py-tdq-body (fn (_ buffer score chr) (match ((int= chr 34) %py-tdq-c1) (#t %py-tdq-body))))
+(set! %py-tdq-c1 (fn (_ buffer score chr) (if (int= chr 34) %py-tdq-c2 %py-tdq-body)))
 (set! %py-tdq-c2
-  (fn (_ buffer score chr) (if (= chr 34) (%score-set score 1 buffer) %py-tdq-body)))
-(def %py-tdq-o3 (fn (_ buffer score chr) (if (= chr 34) %py-tdq-body ())))
-(def %py-tdq-o2 (fn (_ buffer score chr) (if (= chr 34) %py-tdq-o3 ())))
+  (fn (_ buffer score chr) (if (int= chr 34) (%score-set score 1 buffer) %py-tdq-body)))
+(def %py-tdq-o3 (fn (_ buffer score chr) (if (int= chr 34) %py-tdq-body ())))
+(def %py-tdq-o2 (fn (_ buffer score chr) (if (int= chr 34) %py-tdq-o3 ())))
 
 ; A CR or CRLF inside the literal is a newline, Python's line-ending rule.
 (def %py-crlf->lf
@@ -1413,12 +1417,12 @@
 (def %py-t-tsq
   (list
     (pair (lit analyse)
-      (fn (_ buffer score chr) (if (= chr 39) %py-tsq-o2 ())))
+      (fn (_ buffer score chr) (match ((int= chr 39) %py-tsq-o2) (#t ()))))
     (pair (lit read) %py-triple-read)))
 (def %py-t-tdq
   (list
     (pair (lit analyse)
-      (fn (_ buffer score chr) (if (= chr 34) %py-tdq-o2 ())))
+      (fn (_ buffer score chr) (match ((int= chr 34) %py-tdq-o2) (#t ()))))
     (pair (lit read) %py-triple-read)))
 (%py-tok-type! "PY-TSQ" %py-t-tsq)
 (%py-tok-type! "PY-TDQ" %py-t-tdq)
@@ -1456,24 +1460,24 @@
     ; is paren-balanced and silently wrong, which is how x-python#40 reached CI
     ; red.
     (match
-      ((= c 43) #t)
-      ((= c 45) #t)
-      ((= c 42) #t)
-      ((= c 47) #t)
-      ((= c 37) #t)
-      ((= c 61) #t)
-      ((= c 60) #t)
-      ((= c 62) #t)
-      ((= c 33) #t)
-      ((= c 126) #t)
-      ((= c 124) #t)
-      ((= c 94) #t)
-      ((= c 38) #t)
-      ((= c 44) #t)
-      ((= c 58) #t)
-      ((= c 46) #t)
-      ((= c 59) #t)
-      ((= c 64) #t)
+      ((int= c 43) #t)
+      ((int= c 45) #t)
+      ((int= c 42) #t)
+      ((int= c 47) #t)
+      ((int= c 37) #t)
+      ((int= c 61) #t)
+      ((int= c 60) #t)
+      ((int= c 62) #t)
+      ((int= c 33) #t)
+      ((int= c 126) #t)
+      ((int= c 124) #t)
+      ((int= c 94) #t)
+      ((int= c 38) #t)
+      ((int= c 44) #t)
+      ((int= c 58) #t)
+      ((int= c 46) #t)
+      ((int= c 59) #t)
+      ((int= c 64) #t)
       (#t #f))))
 
 ; Which pairs extend: a second `=` (`:=` among them, the assignment
@@ -1545,7 +1549,7 @@
 ; form of state the note above is not warning about.
 (def %py-op-third
   (fn (_ buffer score chr)
-    (if (= chr 61)
+    (if (int= chr 61)
       (%score-set score 1 buffer)
       (%seq (%buffer-unread buffer) (%score-set score 1 buffer)))))
 
@@ -1563,11 +1567,11 @@
   (list
     (pair (lit analyse)
       (fn (_ buffer score chr)
-        (if (%py-op-start? chr)
-          (if (%py-op-pairable? chr)
-            (%seq (%score-set score 1 buffer) (%py-op-second (+ chr 0)))
-            (%score-set score 1 buffer))
-          ())))
+        (match
+          ((%py-op-start? chr) (match
+             ((%py-op-pairable? chr) (%seq (%score-set score 1 buffer) (%py-op-second (+ chr 0))))
+             (#t (%score-set score 1 buffer))))
+          (#t ()))))
     (pair (lit read)
       (fn (_ . args) (mk-tok-op (buf-tok (first args)))))))
 (%py-tok-type! "PY-OP" %py-t-op)
@@ -1664,7 +1668,7 @@
     ; before anything is built.  The result is never called -- a direct call to
     ; an analyser state is outside the contract.
     (compile-asm
-      (lit (fn (me buffer score chr) (if (= chr 32) me k)))
+      (lit (fn (me buffer score chr) (if (int= chr 32) me k)))
       (list (pair (lit k) 1))
       #t)
     ; each state rooted as it is made -- see %py-jit-states
@@ -1678,23 +1682,23 @@
     (def wsc
       (jc
         (lit (fn (me buffer score chr)
-          (if (or (= chr 32) (= chr 9) (= chr 12))
+          (if (or (int= chr 32) (int= chr 9) (int= chr 12))
             me
             (%seq (%buffer-unread buffer) (%score-set score -1 buffer)))))
         ()))
     (def cb
       (jc
         (lit (fn (me buffer score chr)
-          (if (= chr 10)
+          (if (int= chr 10)
             (%seq (%buffer-unread buffer) (%score-set score -1 buffer))
             me)))
         ()))
     (def bws
       (jc
         (lit (fn (me buffer score chr)
-          (if (or (= chr 32) (= chr 9))
+          (if (or (int= chr 32) (int= chr 9))
             me
-            (if (or (= chr 10) (= chr 35))
+            (if (or (int= chr 10) (int= chr 35))
               (%seq (%buffer-unread buffer) (%score-set score -1 buffer))
               ()))))
         ()))
@@ -1703,7 +1707,7 @@
         (lit (fn (me buffer score chr)
           (if (or (and (>= chr 97) (<= chr 122))
                   (and (>= chr 65) (<= chr 90))
-                  (= chr 95)
+                  (int= chr 95)
                   (and (>= chr 48) (<= chr 57))
                   (< chr 0)
                   (>= chr 128))
@@ -1713,9 +1717,9 @@
     (def nexpd
       (jc
         (list (lit fn) (lit (me buffer score chr))
-          (list (lit if) (lit (or (and (>= chr 48) (<= chr 57)) (= chr 95)))
+          (list (lit if) (lit (or (and (>= chr 48) (<= chr 57)) (int= chr 95)))
             (lit me)
-            (list (lit if) (lit (or (= chr 106) (= chr 74)))
+            (list (lit if) (lit (or (int= chr 106) (int= chr 74)))
               (%py-jit-accept 3)
               (%py-jit-unread-accept 2))))
         ()))
@@ -1729,7 +1733,7 @@
         (lit (fn (_ buffer score chr)
           (if (and (>= chr 48) (<= chr 57))
             k
-            (if (or (= chr 43) (= chr 45)) f ()))))
+            (if (or (int= chr 43) (int= chr 45)) f ()))))
         (list (pair (lit k) nexpd) (pair (lit f) nexpf))))
     ; NESTED IFS, NOT MATCH, in every compiled state from here down: the
     ; assembler lane has no match and REFUSES the form ("unsupported form:
@@ -1740,23 +1744,23 @@
     (def nfrac
       (jc
         (list (lit fn) (lit (me buffer score chr))
-          (list (lit if) (lit (or (and (>= chr 48) (<= chr 57)) (= chr 95)))
+          (list (lit if) (lit (or (and (>= chr 48) (<= chr 57)) (int= chr 95)))
             (lit me)
-            (list (lit if) (lit (or (= chr 101) (= chr 69)))
+            (list (lit if) (lit (or (int= chr 101) (int= chr 69)))
               (lit es)
-              (list (lit if) (lit (or (= chr 106) (= chr 74)))
+              (list (lit if) (lit (or (int= chr 106) (int= chr 74)))
                 (%py-jit-accept 3)
                 (%py-jit-unread-accept 2)))))
         (list (pair (lit es) nexps))))
     (def nbody
       (jc
         (list (lit fn) (lit (me buffer score chr))
-          (list (lit if) (lit (or (and (>= chr 48) (<= chr 57)) (= chr 95)))
+          (list (lit if) (lit (or (and (>= chr 48) (<= chr 57)) (int= chr 95)))
             (lit me)
             ; a fraction or exponent marker continues the literal: which
-            (list (lit if) (lit (or (= chr 46) (or (= chr 101) (= chr 69))))
-              (lit (if (= chr 46) frac es))
-              (list (lit if) (lit (or (= chr 106) (= chr 74)))
+            (list (lit if) (lit (or (int= chr 46) (or (int= chr 101) (int= chr 69))))
+              (lit (if (int= chr 46) frac es))
+              (list (lit if) (lit (or (int= chr 106) (int= chr 74)))
                 (%py-jit-accept 3)
                 (%py-jit-unread-accept 1)))))
         (list (pair (lit frac) nfrac) (pair (lit es) nexps))))
@@ -1768,7 +1772,7 @@
     (def nsigned
       (jc
         (lit (fn (_ buffer score chr)
-          (if (= chr 48)
+          (if (int= chr 48)
             zero
             (if (and (>= chr 48) (<= chr 57)) body ()))))
         (list (pair (lit zero) %py-number-zero) (pair (lit body) nbody))))
@@ -1778,48 +1782,48 @@
     (def sqb
       (jc
         (lit (fn (me buffer score chr)
-          (if (= chr 39)
+          (if (int= chr 39)
             (%score-set score 1 buffer)
-            (if (= chr 92) esc me))))
+            (if (int= chr 92) esc me))))
         (list (pair (lit esc) %py-sq-esc))))
     (def dqb
       (jc
         (lit (fn (me buffer score chr)
-          (if (= chr 34)
+          (if (int= chr 34)
             (%score-set score 1 buffer)
-            (if (= chr 92) esc me))))
+            (if (int= chr 92) esc me))))
         (list (pair (lit esc) %py-dq-esc))))
     ; -- entry states: one per type, run at every token start --
     (def e-ws
       (jc
         (lit (fn (_ buffer score chr)
-          (if (or (= chr 32) (= chr 9) (= chr 12))
+          (if (or (int= chr 32) (int= chr 9) (int= chr 12))
             (%seq (%score-set score -1 buffer) k)
             ())))
         (list (pair (lit k) wsc))))
     (def e-comment
       (jc
         (lit (fn (_ buffer score chr)
-          (if (= chr 35)
+          (if (int= chr 35)
             (%seq (%score-set score -1 buffer) k)
             ())))
         (list (pair (lit k) cb))))
     (def e-blank
       (jc
         (lit (fn (_ buffer score chr)
-          (if (= chr 10) k ())))
+          (if (int= chr 10) k ())))
         (list (pair (lit k) bws))))
     (def e-nl
       (jc
         (lit (fn (_ buffer score chr)
-          (if (= chr 10) k ())))
+          (if (int= chr 10) k ())))
         (list (pair (lit k) %py-nl-ws))))
     (def e-name
       (jc
         (lit (fn (_ buffer score chr)
           (if (or (and (>= chr 97) (<= chr 122))
                   (and (>= chr 65) (<= chr 90))
-                  (= chr 95)
+                  (int= chr 95)
                   (< chr 0)
                   (>= chr 128))
             k
@@ -1830,10 +1834,10 @@
         (lit (fn (_ buffer score chr)
           ; a digit: the leading zero has its own state, the rest the body
           (if (and (>= chr 48) (<= chr 57))
-            (if (= chr 48) zero body)
-            (if (= chr 46)
+            (if (int= chr 48) zero body)
+            (if (int= chr 46)
               dotf
-              (if (or (= chr 43) (= chr 45)) signed ())))))
+              (if (or (int= chr 43) (int= chr 45)) signed ())))))
         ; the leading-zero state stays interpreted: it is rare (0x, 0o, 0b
         ; and plain zeros) and hands the digit run back to the compiled body
         (list (pair (lit zero) %py-number-zero) (pair (lit body) nbody)
@@ -1841,31 +1845,31 @@
     (def e-sq
       (jc
         (lit (fn (_ buffer score chr)
-          (if (= chr 39) k ())))
+          (if (int= chr 39) k ())))
         (list (pair (lit k) sqb))))
     (def e-dq
       (jc
         (lit (fn (_ buffer score chr)
-          (if (= chr 34) k ())))
+          (if (int= chr 34) k ())))
         (list (pair (lit k) dqb))))
     (def e-close
       (jc
         (lit (fn (_ buffer score chr)
-          (if (or (= chr 41) (= chr 93) (= chr 125))
+          (if (or (int= chr 41) (int= chr 93) (int= chr 125))
             (%score-set score 1 buffer)
             ())))
         ()))
     (def e-open
       (jc
         (lit (fn (_ buffer score chr)
-          (if (or (= chr 40) (= chr 91) (= chr 123))
+          (if (or (int= chr 40) (int= chr 91) (int= chr 123))
             (%score-set score 1 buffer)
             ())))
         ()))
     ; every character, one long: it runs at every token start, so it is native
     (def e-bad
       (jc
-        (lit (fn (_ buffer score chr) (if (= chr 10) () (%score-set score -1 buffer))))
+        (lit (fn (_ buffer score chr) (if (int= chr 10) () (%score-set score -1 buffer))))
         ()))
     ; -- the second base, same registration order as the interpreted one --
     (def b (Base make-tok))
@@ -1997,7 +2001,7 @@
 ; the byte at I, or 0 past the end -- not -1, which %py-name-start? takes for
 ; a byte past 127, so the end of the source would start a statement
 (def %py-byte-at
-  (fn (_ s i n) (if (int< i n) (char->int (str-byte-ref s i)) 0)))
+  (fn (_ s i n) (match ((int< i n) (char->int (str-byte-ref s i))) (#t 0))))
 
 ; WHERE A CUT MAY GO, found by a scan that knows only what can span a line:
 ; strings, comments and brackets.  From I, in MODE (0 code, 1 a one-line
@@ -2013,22 +2017,22 @@
 ; the two bytes at J are both Q: with the one before, a triple quote
 (def %py-chunk-triple?
   (fn (_ s j n q)
-    (if (int= (%py-byte-at s j n) q) (int= (%py-byte-at s (int+ j 1) n) q) #f)))
+    (match ((int= (%py-byte-at s j n) q) (int= (%py-byte-at s (int+ j 1) n) q)) (#t #f))))
 
 (def %py-chunk-scan
   (fn (self s i n lim depth mode qc)
-    (if (int< i n)
-      (let ((c (char->int (str-byte-ref s i))) (i1 (int+ i 1)))
-        (match
+    (match
+      ((int< i n) ((fn (_ c i1)
+           (match
           ((int= mode 3)
-            (if (int= c 10) (self s i n lim depth 0 0) (self s i1 n lim depth 3 0)))
+            (match ((int= c 10) (self s i n lim depth 0 0)) (#t (self s i1 n lim depth 3 0))))
           ((int< 0 mode)
             (match
               ((int= c 92) (self s (int+ i 2) n lim depth mode qc))
               ((int= mode 2)
-                (if (%py-chunk-triple? s i1 n qc)
-                  (self s (int+ i 3) n lim depth 0 0)
-                  (self s i1 n lim depth 2 qc)))
+                (match
+                  ((%py-chunk-triple? s i1 n qc) (self s (int+ i 3) n lim depth 0 0))
+                  (#t (self s i1 n lim depth 2 qc))))
               ((int= c qc) (self s i1 n lim depth 0 0))
               ((int= c 10) (self s i n lim depth 0 0))
               (#t (self s i1 n lim depth 1 qc))))
@@ -2040,14 +2044,15 @@
               (#t (self s i1 n lim depth 0 0))))
           ((int= c 35) (self s i1 n lim depth 3 0))
           ((match ((int= c 34) #t) (#t (int= c 39)))
-            (if (%py-chunk-triple? s i1 n c)
-              (self s (int+ i 3) n lim depth 2 c)
-              (self s i1 n lim depth 1 c)))
+            (match
+              ((%py-chunk-triple? s i1 n c) (self s (int+ i 3) n lim depth 2 c))
+              (#t (self s i1 n lim depth 1 c))))
           ((int= c 92) (self s (int+ i 2) n lim depth 0 0))
           ((%py-open? c) (self s i1 n lim (int+ depth 1) 0 0))
-          ((%py-close? c) (self s i1 n lim (if (int< 0 depth) (int- depth 1) 0) 0 0))
+          ((%py-close? c) (self s i1 n lim (match ((int< 0 depth) (int- depth 1)) (#t 0)) 0 0))
           (#t (self s i1 n lim depth 0 0))))
-      -1)))
+         (char->int (str-byte-ref s i)) (int+ i 1)))
+      (#t -1))))
 
 ; the first cut at or past LIM in a source whose line ST starts in code
 (def %py-chunk-cut
@@ -2162,34 +2167,34 @@
 
 (def %py-token-read (prim-ref (lit tok) (lit read)))
 
-(def %py-open? (fn (_ c) (if (= c 40) #t (if (= c 91) #t (= c 123)))))
-(def %py-close? (fn (_ c) (if (= c 41) #t (if (= c 93) #t (= c 125)))))
+(def %py-open? (fn (_ c) (match ((int= c 40) #t) ((int= c 91) #t) (#t (int= c 123)))))
+(def %py-close? (fn (_ c) (match ((int= c 41) #t) ((int= c 93) #t) (#t (int= c 125)))))
 
 (def %py-t-close
   (list
     (pair (lit analyse)
       (fn (_ buffer score chr)
-        (if (%py-close? chr) (%score-set score 1 buffer) ())))
+        (match ((%py-close? chr) (%score-set score 1 buffer)) (#t ()))))
     (pair (lit read)
       (fn (_ . args) (list (lit tok-close) (buf-tok (first args)))))))
 (%py-tok-type! "PY-CLOSE" %py-t-close)
 
-(def %py-group-close? (fn (_ t) (if (pair? t) (eq? (first t) (lit tok-close)) #f)))
+(def %py-group-close? (fn (_ t) (match ((pair? t) (eq? (first t) (lit tok-close))) (#t #f))))
 ; The bracket a close token is: ")" / "]" / "}".  Kept so a group can record
 ; the closer it met and the parser can check that it was the right one.
 (def %py-close-text (fn (_ t) (first (rest t))))
-(def %py-group-nl? (fn (_ t) (if (pair? t) (eq? (first t) (lit tok-newline)) #f)))
+(def %py-group-nl? (fn (_ t) (match ((pair? t) (eq? (first t) (lit tok-newline))) (#t #f))))
 
 (def %py-t-open
   (list
     (pair (lit analyse)
       (fn (_ buffer score chr)
-        (if (%py-open? chr) (%score-set score 1 buffer) ())))
+        (match ((%py-open? chr) (%score-set score 1 buffer)) (#t ()))))
     (pair (lit read)
       (fn (_ . args)
         (def buffer (first args))
         (def open (buf-tok buffer))
-        (%set-first! %py-in-group (+ (first %py-in-group) 1))
+        (%set-first! %py-in-group (int+ (first %py-in-group) 1))
         ; Answers (elems . closer): the tokens, and the bracket that ended
         ; them -- nil when the run ended at EOF instead.
         (def go
@@ -2207,7 +2212,7 @@
                 ((%py-group-nl? v) (self acc))
                 (#t (self (pair v acc)))))))
         (let ((r (go ())))
-          (%set-first! %py-in-group (- (first %py-in-group) 1))
+          (%set-first! %py-in-group (int- (first %py-in-group) 1))
           (mk-tok-group open (first r) (rest r)))))))
 (%py-tok-type! "PY-OPEN" %py-t-open)
 
@@ -2228,7 +2233,7 @@
   (list
     (pair (lit analyse)
       (fn (_ buffer score chr)
-        (if (= chr 10) () (%score-set score (- 0 1) buffer))))
+        (match ((int= chr 10) ()) (#t (%score-set score (int- 0 1) buffer)))))
     (pair (lit read)
       (fn (_ . args)
         (let ((c (char->int (Str8 ref 0 (buf-tok (first args))))))
