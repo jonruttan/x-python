@@ -1372,24 +1372,41 @@
 ; the second character is not a quote this type rejects and the single-quote
 ; type's match stands, and `''` (an empty single-quoted string) is the same
 ; story one character on.  A run of three or more closing quotes is Python's:
-; the literal ends at the first three.
+; the literal ends at the first three.  A BACKSLASH TAKES THE BYTE AFTER IT,
+; so `'''a\''''` is `a'` -- the escaped quote neither closes the literal nor
+; counts toward the three that do.  A raw string's backslash keeps its quote
+; from closing it too, as Python's does, and stays in the text.
 (def %py-tsq-body ())
 (def %py-tsq-c1 ())
 (def %py-tsq-c2 ())
-(set! %py-tsq-body (fn (_ buffer score chr) (if (int= chr 39) %py-tsq-c1 %py-tsq-body)))
-(set! %py-tsq-c1 (fn (_ buffer score chr) (if (int= chr 39) %py-tsq-c2 %py-tsq-body)))
+(def %py-tsq-esc ())
+(set! %py-tsq-body
+  (fn (_ buffer score chr)
+    (match ((int= chr 39) %py-tsq-c1) ((int= chr 92) %py-tsq-esc) (#t %py-tsq-body))))
+(set! %py-tsq-c1
+  (fn (_ buffer score chr)
+    (match ((int= chr 39) %py-tsq-c2) ((int= chr 92) %py-tsq-esc) (#t %py-tsq-body))))
 (set! %py-tsq-c2
-  (fn (_ buffer score chr) (if (int= chr 39) (%score-set score 1 buffer) %py-tsq-body)))
+  (fn (_ buffer score chr)
+    (match ((int= chr 39) (%score-set score 1 buffer)) ((int= chr 92) %py-tsq-esc) (#t %py-tsq-body))))
+(set! %py-tsq-esc (fn (_ buffer score chr) %py-tsq-body))
 (def %py-tsq-o3 (fn (_ buffer score chr) (if (int= chr 39) %py-tsq-body ())))
 (def %py-tsq-o2 (fn (_ buffer score chr) (if (int= chr 39) %py-tsq-o3 ())))
 
 (def %py-tdq-body ())
 (def %py-tdq-c1 ())
 (def %py-tdq-c2 ())
-(set! %py-tdq-body (fn (_ buffer score chr) (match ((int= chr 34) %py-tdq-c1) (#t %py-tdq-body))))
-(set! %py-tdq-c1 (fn (_ buffer score chr) (if (int= chr 34) %py-tdq-c2 %py-tdq-body)))
+(def %py-tdq-esc ())
+(set! %py-tdq-body
+  (fn (_ buffer score chr)
+    (match ((int= chr 34) %py-tdq-c1) ((int= chr 92) %py-tdq-esc) (#t %py-tdq-body))))
+(set! %py-tdq-c1
+  (fn (_ buffer score chr)
+    (match ((int= chr 34) %py-tdq-c2) ((int= chr 92) %py-tdq-esc) (#t %py-tdq-body))))
 (set! %py-tdq-c2
-  (fn (_ buffer score chr) (if (int= chr 34) (%score-set score 1 buffer) %py-tdq-body)))
+  (fn (_ buffer score chr)
+    (match ((int= chr 34) (%score-set score 1 buffer)) ((int= chr 92) %py-tdq-esc) (#t %py-tdq-body))))
+(set! %py-tdq-esc (fn (_ buffer score chr) %py-tdq-body))
 (def %py-tdq-o3 (fn (_ buffer score chr) (if (int= chr 34) %py-tdq-body ())))
 (def %py-tdq-o2 (fn (_ buffer score chr) (if (int= chr 34) %py-tdq-o3 ())))
 
@@ -2031,7 +2048,10 @@
               ((int= c 92) (self s (int+ i 2) n lim depth mode qc))
               ((int= mode 2)
                 (match
-                  ((%py-chunk-triple? s i1 n qc) (self s (int+ i 3) n lim depth 0 0))
+                  ((int= c qc)
+                    (match
+                      ((%py-chunk-triple? s i1 n qc) (self s (int+ i 3) n lim depth 0 0))
+                      (#t (self s i1 n lim depth 2 qc))))
                   (#t (self s i1 n lim depth 2 qc))))
               ((int= c qc) (self s i1 n lim depth 0 0))
               ((int= c 10) (self s i n lim depth 0 0))
