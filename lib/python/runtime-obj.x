@@ -1279,7 +1279,10 @@
   (fn (_ cls name v)
     (if (%py-class-builtin? cls)
       (%py-immutable-type! "set" cls name)
-      (python-class-methods-set! cls (%py-attr-put (%py-class-methods cls) name v)))))
+      ; a store to __qualname__ goes where the class keeps it (%py-mkclass)
+      (python-class-methods-set! cls
+        (%py-attr-put (%py-class-methods cls)
+          (if (Str8 =? name "__qualname__") "%qualname" name) v)))))
 
 ; staticmethod, classmethod and property are CLASSES in Python whose call makes
 ; the descriptor -- applying a decorator IS calling it -- so each is a class

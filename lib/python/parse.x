@@ -1867,6 +1867,12 @@
 ; nested in a method or a def nested in a method does not leak its neighbour's.
 (def %py-current-class (pair () ()))
 (def %py-current-self (pair () ()))
+; WHAT A CLASS WRITTEN HERE IS QUALIFIED BY, as text: nothing at a module's
+; top, `Outer.` in the body of class Outer, `f.<locals>.` in the body of def
+; f.  It is the path of class and def statements around the one being
+; compiled, which only the parser sees, so the class statement binds
+; __qualname__ from it (%py-class-of).  Saved and restored like the two above.
+(def %py-qual-prefix (pair "" ()))
 
 ; `async def` makes a COROUTINE, which here is a generator whose body need
 ; not yield; the flag says so to the def about to be parsed, and the def
@@ -4066,8 +4072,8 @@
       (#t (self (rest toks) acc)))))
 
 ; A class body's statements, compiled with its own names readable (%py-cread)
-; and set back however the compile ends -- __module__ among those names, since
-; every body starts with it bound (%py-class-of).  What they read of a def
+; and set back however the compile ends -- __module__ and __qualname__ among
+; those names, since every body starts with them bound (%py-class-of).  What they read of a def
 ; around them is free to them (%py-own-names).  A name the body declares
 ; nonlocal is not one of its own.
 (def %py-class-body-of
@@ -4076,7 +4082,7 @@
     (def outer-nl (first %py-class-nonlocals))
     (def nl (%py-class-nonlocal-names toks ()))
     (%set-first! %py-class-nonlocals nl)
-    (%set-first! %py-class-level (%py-strs-minus (%py-class-level-names toks (list "__module__")) nl))
+    (%set-first! %py-class-level (%py-strs-minus (%py-class-level-names toks (list "__module__" "__qualname__")) nl))
     (def r (guard (e (%seq (%set-first! %py-class-level outer)
                        (%seq (%set-first! %py-class-nonlocals outer-nl) (error e))))
              (%py-names-as () (%py-append (first %py-own-names) (first %py-free-names))
@@ -4109,23 +4115,30 @@
 ; metaclass makes the class.
 (def %py-class-of
   (fn (_ n toks base kws)
-    (let ((outer (first %py-current-class)))
+    (let ((outer (first %py-current-class))
+          (outer-qual (first %py-qual-prefix))
+          (qual (Str8 append (first %py-qual-prefix) (%py-val n))))
       (%set-first! %py-current-class (%py-name->sym (%py-val n)))
+      (%set-first! %py-qual-prefix (Str8 append qual "."))
       (let ((r (%py-class-block toks)))
         (%set-first! %py-current-class outer)
+        (%set-first! %py-qual-prefix outer-qual)
         ; the name is bound for the statements after this one
         (%py-bound! (list (%py-name->sym (%py-val n))))
         (pair
           (list (lit set!) (%py-name->sym (%py-val n))
             (list (lit %py-class-build) (lit %py-build-class) (%py-val n) base kws
               (list (lit fn) (list (lit _) (lit %py-bases) (lit %py-ckws))
-                ; THE BODY STARTS WITH __module__ BOUND, as CPython's does:
-                ; the __name__ of the module the statement runs in, which the
-                ; body may read or rebind.  The prompt names none: __main__.
+                ; THE BODY STARTS WITH __module__ AND __qualname__ BOUND, as
+                ; CPython's does: the __name__ of the module the statement
+                ; runs in, and the path of class and def statements down to
+                ; this one.  The body may read or rebind either.  The prompt
+                ; names no module: __main__.  The rows are newest first.
                 (list (lit let)
                   (list (list (lit %py-crows)
                     (list (lit pair)
                       (list (lit list)
+                        (list (lit pair) "__qualname__" (list (lit python-str-of-x) qual))
                         (list (lit pair) "__module__"
                           (list (lit guard) (list (lit _) (list (lit python-str-of-x) "__main__"))
                             (lit py-__name__))))
@@ -4557,11 +4570,14 @@
             (%set-first! %py-async-def ())
             (%set-first! %py-in-async (first %py-async-me))
             (let ((outer-self (first %py-current-self)) (outer-frame (first %py-frame-name))
+                  (outer-qual (first %py-qual-prefix))
                   (outer-co (first %py-co)) (co (%py-co-open)) (def-line (first %py-cur-line))
                   (outer-escapes (first %py-escapes)))
               (%set-first! %py-escapes 0)
               (%set-first! %py-current-self (if (null? syms) () (first syms)))
               (%set-first! %py-frame-name (%py-val name))
+              (%set-first! %py-qual-prefix
+                (Str8 append outer-qual (Str8 append (%py-val name) ".<locals>.")))
               (%set-first! %py-co co)
               ; A FUNCTION'S ASSIGNMENTS ARE ITS OWN.  The module-level scan
               ; skips def bodies, so their targets are hoisted HERE instead,
@@ -4664,6 +4680,7 @@
                       (%py-docstring-form (%py-block-contents after))))
                   (%set-first! %py-current-self outer-self)
                   (%set-first! %py-frame-name outer-frame)
+                  (%set-first! %py-qual-prefix outer-qual)
                   (%set-first! %py-co outer-co)
                   (%set-first! %py-escapes outer-escapes)
                   (%set-first! %py-in-async %py-async-outer)
@@ -5184,6 +5201,7 @@
     (%set-first! %py-current-self ())
     (%set-first! %py-cur-line 1)
     (%set-first! %py-frame-name ())
+    (%set-first! %py-qual-prefix "")
     (%set-first! %py-co ())
     (%set-first! %py-escapes 0)
     (%set-first! %py-echo-on (first %py-echo-next))

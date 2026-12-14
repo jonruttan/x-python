@@ -168,3 +168,25 @@ __main__
 __main__
 Err91m: boom
 ```
+
+### a class knows its qualified name: nesting and enclosing functions spell __qualname__, a body or a store may rebind it, and it stays out of the class's own namespace
+
+```python
+(python-run "class K92:\n    pass\nclass Outer92:\n    class Inner:\n        class Deep:\n            pass\n    seen = __qualname__\n    def method(self):\n        class InMethod:\n            pass\n        return InMethod\ndef make92():\n    class Local:\n        class Nested:\n            pass\n    def inner():\n        class Twice:\n            pass\n        return Twice\n    return Local, inner()\nclass Own92:\n    __qualname__ = 'Renamed'\nclass After92:\n    pass\nprint(K92.__qualname__, K92().__qualname__ if hasattr(K92(), '__qualname__') else 'no instance attr')\nprint(Outer92.__qualname__, Outer92.Inner.__qualname__, Outer92.Inner.Deep.__qualname__)\nprint(Outer92.seen, Outer92().method().__qualname__)\nL, T = make92()\nprint(L.__qualname__, L.Nested.__qualname__, T.__qualname__)\nprint(Own92.__qualname__, Own92.__name__, After92.__qualname__)\nprint(int.__qualname__, ValueError.__qualname__, type('T92', (), {}).__qualname__)\nprint(list(vars(K92))[:1], '__qualname__' in vars(Outer92.Inner))\nK92.__qualname__ = 'Moved'\nprint(K92.__qualname__, K92.__name__)\nclass Sub92(Outer92.Inner):\n    pass\nprint(Sub92.__qualname__)\nprint('__qualname__' in dir(K92()), '__qualname__' in vars(K92), [n for n in vars(Outer92) if n.startswith('%')])\nclass Meta92(type):\n    def __new__(mcls, name, bases, ns):\n        print(name, ns['__qualname__'], ns['__module__'])\n        return super().__new__(mcls, name, bases, ns)\nclass Holder92:\n    class WithMeta(metaclass=Meta92):\n        pass\nprint(Holder92.WithMeta.__qualname__, '__qualname__' in vars(Holder92.WithMeta))\nimport enum, dataclasses\nclass Box92:\n    class Color(enum.Enum):\n        RED = 1\n    @dataclasses.dataclass\n    class Point:\n        x: int = 0\nprint(Box92.Color.RED, repr(Box92.Color.RED), Box92.Point(), Box92.Point.__qualname__)\n")
+```
+---
+```output
+K92 no instance attr
+Outer92 Outer92.Inner Outer92.Inner.Deep
+Outer92 Outer92.method.<locals>.InMethod
+make92.<locals>.Local make92.<locals>.Local.Nested make92.<locals>.inner.<locals>.Twice
+Renamed Own92 After92
+int ValueError T92
+['__module__'] False
+Moved K92
+Sub92
+False False []
+WithMeta Holder92.WithMeta __main__
+Holder92.WithMeta False
+Color.RED <Color.RED: 1> Box92.Point(x=0) Box92.Point
+```
