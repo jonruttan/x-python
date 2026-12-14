@@ -261,6 +261,7 @@ rarely touch the same lines.
 | `struct` | x | `lib/python/struct.x` |
 | `sys` | x | `lib/python/sys.x` |
 | `textwrap` | Python | `stdlib/textwrap.py` |
+| `time` | Python | `stdlib/time.py`, on `lib/python/_time.x` |
 | `traceback` | x | `lib/python/runtime-flow.x` |
 | `types` | x | `lib/python/runtime-flow.x` |
 | `unittest` | Python | `stdlib/unittest.py` |
