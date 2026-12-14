@@ -128,6 +128,7 @@
 (import python/os)
 (import python/_random)
 (import python/_sre)
+(import python/_time)
 (import python/_weakref)
 (import python/struct)
 (import python/sys)
