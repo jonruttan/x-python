@@ -84,3 +84,134 @@ True True True
 mktime(): illegal time tuple argument
 ```
 
+### strptime reads a string back into fields by the same directives
+
+```python
+(python-run "import time\ndef t(s, f):\n    try:\n        r = time.strptime(s, f)\n        print(repr(s), repr(f), tuple(r), r.tm_zone, r.tm_gmtoff)\n    except Exception as e:\n        print(repr(s), repr(f), type(e).__name__, e)\nt(\"2024-02-30\", \"%Y-%m-%d\"); t(\"2023-02-29\", \"%Y-%m-%d\"); t(\"31\", \"%d\"); t(\"2024\", \"%Y\")\nt(\"12:30\", \"%F\"); t(\"2024-01-02\", \"%F\"); t(\"10:11:12\", \"%T\"); t(\"01/02/24\", \"%D\"); t(\"5\", \"%e\"); t(\" 5\", \"%d\"); t(\"5\", \"%d\")\nt(\"abc\", \"%Q\"); t(\"abc\", \"abc%\"); t(\"1 2\", \"%d  %m\"); t(\"1    2\", \"%d %m\"); t(\"12\", \"%d \"); t(\"12 \", \"%d\")\nt(\"123\", \"%H%M\"); t(\"1234\", \"%H%M\"); t(\"0102\", \"%d%m\"); t(\"366\", \"%j\"); t(\"60\", \"%j\"); t(\"2023 366\", \"%Y %j\")\nt(\"12 AM\", \"%I %p\"); t(\"12 pm\", \"%I %p\"); t(\"1 PM\", \"%I %p\"); t(\"13 PM\", \"%H %p\"); t(\"69\", \"%y\"); t(\"68\", \"%y\")\nt(\"Mon\", \"%a\"); t(\"monday\", \"%A\"); t(\"feb\", \"%b\"); t(\"SEPTEMBER 9\", \"%B %d\"); t(\"+0530\", \"%z\"); t(\"-05:30\", \"%z\"); t(\"Z\", \"%z\"); t(\"+05:30:15.25\", \"%z\")\nt(\"UTC\", \"%Z\"); t(\"GMT\", \"%Z\"); t(\"XYZ\", \"%Z\"); t(\"2024 10 1\", \"%Y %U %w\"); t(\"2024 10 1\", \"%Y %W %w\"); t(\"2024 0 0\", \"%Y %U %w\"); t(\"2024 Mon 10\", \"%Y %a %W\")\nt(\"2024 10 1\", \"%G %V %u\"); t(\"2020 53 5\", \"%G %V %u\"); t(\"2024 10\", \"%G %V\"); t(\"2024 10 1\", \"%Y %V %u\"); t(\"10 1\", \"%U %w\")\nt(\"Tue Nov 14 22:13:20 2023\", \"%c\"); t(\"11/14/23\", \"%x\"); t(\"22:13:20\", \"%X\"); t(\"100%\", \"100%%\"); t(\"1.5\", \"%S.%f\"); t(\"1.123456\", \"%S.%f\"); t(\"1.1234567\", \"%S.%f\")\nt(\"61\", \"%S\"); t(\"62\", \"%S\"); t(\"24\", \"%H\"); t(\"0\", \"%m\"); t(\"00\", \"%d\"); t(\"\", \"\"); t(\"x\", \"\"); t(5, \"%d\"); t(\"5\", 5)\nt(\"Tue Nov 14 22:13:20 2023\", None)\ntry:\n    print(tuple(time.strptime(\"Tue Nov 14 22:13:20 2023\")))\nexcept Exception as e:\n    print(type(e).__name__, e)\nt(\"2024-2-9 7:5:3\", \"%Y-%m-%d %H:%M:%S\"); t(\"a.b\", \"a.b\"); t(\"a+b\", \"a+b\"); t(\"(1)\", \"(%d)\"); t(\"0001\", \"%Y\"); t(\"12345\", \"%Y\"); t(\"123\", \"%Y\")\nfor y in (1, 1900, 2000, 2024, 9999):\n    for md in (\"02-28\", \"03-01\", \"12-31\"):\n        t(\"%04d-%s\" % (y, md), \"%Y-%m-%d\")\nfor y in (2020, 2021):\n    for w in (0, 1, 53):\n        t(\"%d %d %d\" % (y, w, 0), \"%Y %U %w\"); t(\"%d %d %d\" % (y, w, 6), \"%Y %W %w\"); t(\"%d %d %d\" % (y, w, 7), \"%G %V %u\")\nt(\"2024 Tuesday 9 pm\", \"%Y %A %I %p\"); t(\"29 Feb\", \"%d %b\"); t(\"Feb 29 2023\", \"%b %d %Y\"); t(\"2024T10\", \"%Yt%H\"); t(\"x 5\", \"X %d\")\nt(\"12/31/99 23:59:59\", \"%x %X\"); t(\"Sat Feb  3 04:05:06 2024\", \"%c\"); t(\"2024 60\", \"%Y %j\"); t(\"1.5 +0100\", \"%S.%f %z\")\nt(\"2024 10 Mon\", \"%G %V %a\"); t(\"2024 60 1 10\", \"%G %j %u %V\"); t(\"10 1\", \"%V %u\"); t(\"% 5\", \"%% %d\"); t(\"5%\", \"%d%%\")\nr = time.strptime(\"2023-11-14 22:13:20\", \"%Y-%m-%d %H:%M:%S\")\nprint(type(r).__name__, time.strftime(\"%Y-%m-%d %H:%M:%S\", r), time.asctime(r))\n")
+```
+---
+```output
+'2024-02-30' '%Y-%m-%d' ValueError day 30 must be in range 1..29 for month 2 in year 2024
+'2023-02-29' '%Y-%m-%d' ValueError day 29 must be in range 1..28 for month 2 in year 2023
+'31' '%d' (1900, 1, 31, 0, 0, 0, 2, 31, -1) None None
+'2024' '%Y' (2024, 1, 1, 0, 0, 0, 0, 1, -1) None None
+'12:30' '%F' ValueError 'F' is a bad directive in format '%F'
+'2024-01-02' '%F' ValueError 'F' is a bad directive in format '%F'
+'10:11:12' '%T' (1900, 1, 1, 10, 11, 12, 0, 1, -1) None None
+'01/02/24' '%D' ValueError 'D' is a bad directive in format '%D'
+'5' '%e' (1900, 1, 5, 0, 0, 0, 4, 5, -1) None None
+' 5' '%d' (1900, 1, 5, 0, 0, 0, 4, 5, -1) None None
+'5' '%d' (1900, 1, 5, 0, 0, 0, 4, 5, -1) None None
+'abc' '%Q' ValueError 'Q' is a bad directive in format '%Q'
+'abc' 'abc%' ValueError stray % in format 'abc%'
+'1 2' '%d  %m' (1900, 2, 1, 0, 0, 0, 3, 32, -1) None None
+'1    2' '%d %m' (1900, 2, 1, 0, 0, 0, 3, 32, -1) None None
+'12' '%d ' ValueError time data '12' does not match format '%d '
+'12 ' '%d' ValueError unconverted data remains:  
+'123' '%H%M' (1900, 1, 1, 12, 3, 0, 0, 1, -1) None None
+'1234' '%H%M' (1900, 1, 1, 12, 34, 0, 0, 1, -1) None None
+'0102' '%d%m' (1900, 2, 1, 0, 0, 0, 3, 32, -1) None None
+'366' '%j' (1901, 1, 1, 0, 0, 0, 1, 366, -1) None None
+'60' '%j' (1900, 3, 1, 0, 0, 0, 3, 60, -1) None None
+'2023 366' '%Y %j' (2024, 1, 1, 0, 0, 0, 0, 366, -1) None None
+'12 AM' '%I %p' (1900, 1, 1, 0, 0, 0, 0, 1, -1) None None
+'12 pm' '%I %p' (1900, 1, 1, 12, 0, 0, 0, 1, -1) None None
+'1 PM' '%I %p' (1900, 1, 1, 13, 0, 0, 0, 1, -1) None None
+'13 PM' '%H %p' (1900, 1, 1, 13, 0, 0, 0, 1, -1) None None
+'69' '%y' (1969, 1, 1, 0, 0, 0, 2, 1, -1) None None
+'68' '%y' (2068, 1, 1, 0, 0, 0, 6, 1, -1) None None
+'Mon' '%a' (1900, 1, 1, 0, 0, 0, 0, 1, -1) None None
+'monday' '%A' (1900, 1, 1, 0, 0, 0, 0, 1, -1) None None
+'feb' '%b' (1900, 2, 1, 0, 0, 0, 3, 32, -1) None None
+'SEPTEMBER 9' '%B %d' (1900, 9, 9, 0, 0, 0, 6, 252, -1) None None
+'+0530' '%z' (1900, 1, 1, 0, 0, 0, 0, 1, -1) None 19800
+'-05:30' '%z' (1900, 1, 1, 0, 0, 0, 0, 1, -1) None -19800
+'Z' '%z' (1900, 1, 1, 0, 0, 0, 0, 1, -1) None 0
+'+05:30:15.25' '%z' (1900, 1, 1, 0, 0, 0, 0, 1, -1) None 19815
+'UTC' '%Z' (1900, 1, 1, 0, 0, 0, 0, 1, 0) UTC None
+'GMT' '%Z' (1900, 1, 1, 0, 0, 0, 0, 1, 0) GMT None
+'XYZ' '%Z' ValueError time data 'XYZ' does not match format '%Z'
+'2024 10 1' '%Y %U %w' (2024, 3, 11, 0, 0, 0, 0, 71, -1) None None
+'2024 10 1' '%Y %W %w' (2024, 3, 4, 0, 0, 0, 0, 64, -1) None None
+'2024 0 0' '%Y %U %w' (2023, 12, 31, 0, 0, 0, 6, 365, -1) None None
+'2024 Mon 10' '%Y %a %W' (2024, 3, 4, 0, 0, 0, 0, 64, -1) None None
+'2024 10 1' '%G %V %u' (2024, 3, 4, 0, 0, 0, 0, 64, -1) None None
+'2020 53 5' '%G %V %u' (2021, 1, 1, 0, 0, 0, 4, 1, -1) None None
+'2024 10' '%G %V' ValueError ISO year directive '%G' must be used with the ISO week directive '%V' and a weekday directive ('%A', '%a', '%w', or '%u').
+'2024 10 1' '%Y %V %u' ValueError ISO week directive '%V' is incompatible with the year directive '%Y'. Use the ISO year '%G' instead.
+'10 1' '%U %w' (1900, 3, 12, 0, 0, 0, 0, 71, -1) None None
+'Tue Nov 14 22:13:20 2023' '%c' (2023, 11, 14, 22, 13, 20, 1, 318, -1) None None
+'11/14/23' '%x' (2023, 11, 14, 0, 0, 0, 1, 318, -1) None None
+'22:13:20' '%X' (1900, 1, 1, 22, 13, 20, 0, 1, -1) None None
+'100%' '100%%' (1900, 1, 1, 0, 0, 0, 0, 1, -1) None None
+'1.5' '%S.%f' (1900, 1, 1, 0, 0, 1, 0, 1, -1) None None
+'1.123456' '%S.%f' (1900, 1, 1, 0, 0, 1, 0, 1, -1) None None
+'1.1234567' '%S.%f' ValueError unconverted data remains: 7
+'61' '%S' (1900, 1, 1, 0, 0, 61, 0, 1, -1) None None
+'62' '%S' ValueError unconverted data remains: 2
+'24' '%H' ValueError unconverted data remains: 4
+'0' '%m' ValueError time data '0' does not match format '%m'
+'00' '%d' ValueError time data '00' does not match format '%d'
+'' '' (1900, 1, 1, 0, 0, 0, 0, 1, -1) None None
+'x' '' ValueError unconverted data remains: x
+5 '%d' TypeError strptime() argument 0 must be str, not <class 'int'>
+'5' 5 TypeError strptime() argument 1 must be str, not <class 'int'>
+'Tue Nov 14 22:13:20 2023' None TypeError strptime() argument 1 must be str, not <class 'NoneType'>
+(2023, 11, 14, 22, 13, 20, 1, 318, -1)
+'2024-2-9 7:5:3' '%Y-%m-%d %H:%M:%S' (2024, 2, 9, 7, 5, 3, 4, 40, -1) None None
+'a.b' 'a.b' (1900, 1, 1, 0, 0, 0, 0, 1, -1) None None
+'a+b' 'a+b' (1900, 1, 1, 0, 0, 0, 0, 1, -1) None None
+'(1)' '(%d)' (1900, 1, 1, 0, 0, 0, 0, 1, -1) None None
+'0001' '%Y' (1, 1, 1, 0, 0, 0, 0, 1, -1) None None
+'12345' '%Y' ValueError unconverted data remains: 5
+'123' '%Y' ValueError time data '123' does not match format '%Y'
+'0001-02-28' '%Y-%m-%d' (1, 2, 28, 0, 0, 0, 2, 59, -1) None None
+'0001-03-01' '%Y-%m-%d' (1, 3, 1, 0, 0, 0, 3, 60, -1) None None
+'0001-12-31' '%Y-%m-%d' (1, 12, 31, 0, 0, 0, 0, 365, -1) None None
+'1900-02-28' '%Y-%m-%d' (1900, 2, 28, 0, 0, 0, 2, 59, -1) None None
+'1900-03-01' '%Y-%m-%d' (1900, 3, 1, 0, 0, 0, 3, 60, -1) None None
+'1900-12-31' '%Y-%m-%d' (1900, 12, 31, 0, 0, 0, 0, 365, -1) None None
+'2000-02-28' '%Y-%m-%d' (2000, 2, 28, 0, 0, 0, 0, 59, -1) None None
+'2000-03-01' '%Y-%m-%d' (2000, 3, 1, 0, 0, 0, 2, 61, -1) None None
+'2000-12-31' '%Y-%m-%d' (2000, 12, 31, 0, 0, 0, 6, 366, -1) None None
+'2024-02-28' '%Y-%m-%d' (2024, 2, 28, 0, 0, 0, 2, 59, -1) None None
+'2024-03-01' '%Y-%m-%d' (2024, 3, 1, 0, 0, 0, 4, 61, -1) None None
+'2024-12-31' '%Y-%m-%d' (2024, 12, 31, 0, 0, 0, 1, 366, -1) None None
+'9999-02-28' '%Y-%m-%d' (9999, 2, 28, 0, 0, 0, 6, 59, -1) None None
+'9999-03-01' '%Y-%m-%d' (9999, 3, 1, 0, 0, 0, 0, 60, -1) None None
+'9999-12-31' '%Y-%m-%d' (9999, 12, 31, 0, 0, 0, 4, 365, -1) None None
+'2020 0 0' '%Y %U %w' (2019, 12, 29, 0, 0, 0, 6, 363, -1) None None
+'2020 0 6' '%Y %W %w' (2020, 1, 4, 0, 0, 0, 5, 4, -1) None None
+'2020 0 7' '%G %V %u' ValueError Invalid week: 0
+'2020 1 0' '%Y %U %w' (2020, 1, 5, 0, 0, 0, 6, 5, -1) None None
+'2020 1 6' '%Y %W %w' (2020, 1, 11, 0, 0, 0, 5, 11, -1) None None
+'2020 1 7' '%G %V %u' (2020, 1, 5, 0, 0, 0, 6, 5, -1) None None
+'2020 53 0' '%Y %U %w' (2021, 1, 3, 0, 0, 0, 6, 369, -1) None None
+'2020 53 6' '%Y %W %w' (2021, 1, 9, 0, 0, 0, 5, 375, -1) None None
+'2020 53 7' '%G %V %u' (2021, 1, 3, 0, 0, 0, 6, 3, -1) None None
+'2021 0 0' '%Y %U %w' (2020, 12, 27, 0, 0, 0, 6, 362, -1) None None
+'2021 0 6' '%Y %W %w' (2021, 1, 2, 0, 0, 0, 5, 2, -1) None None
+'2021 0 7' '%G %V %u' ValueError Invalid week: 0
+'2021 1 0' '%Y %U %w' (2021, 1, 3, 0, 0, 0, 6, 3, -1) None None
+'2021 1 6' '%Y %W %w' (2021, 1, 9, 0, 0, 0, 5, 9, -1) None None
+'2021 1 7' '%G %V %u' (2021, 1, 10, 0, 0, 0, 6, 10, -1) None None
+'2021 53 0' '%Y %U %w' (2022, 1, 2, 0, 0, 0, 6, 367, -1) None None
+'2021 53 6' '%Y %W %w' (2022, 1, 8, 0, 0, 0, 5, 373, -1) None None
+'2021 53 7' '%G %V %u' ValueError Invalid week: 53
+'2024 Tuesday 9 pm' '%Y %A %I %p' (2024, 1, 1, 21, 0, 0, 1, 1, -1) None None
+'29 Feb' '%d %b' (1900, 2, 29, 0, 0, 0, 0, 60, -1) None None
+'Feb 29 2023' '%b %d %Y' ValueError day 29 must be in range 1..28 for month 2 in year 2023
+'2024T10' '%Yt%H' (2024, 1, 1, 10, 0, 0, 0, 1, -1) None None
+'x 5' 'X %d' (1900, 1, 5, 0, 0, 0, 4, 5, -1) None None
+'12/31/99 23:59:59' '%x %X' (1999, 12, 31, 23, 59, 59, 4, 365, -1) None None
+'Sat Feb  3 04:05:06 2024' '%c' (2024, 2, 3, 4, 5, 6, 5, 34, -1) None None
+'2024 60' '%Y %j' (2024, 2, 29, 0, 0, 0, 3, 60, -1) None None
+'1.5 +0100' '%S.%f %z' (1900, 1, 1, 0, 0, 1, 0, 1, -1) None 3600
+'2024 10 Mon' '%G %V %a' (2024, 3, 4, 0, 0, 0, 0, 64, -1) None None
+'2024 60 1 10' '%G %j %u %V' ValueError Day of the year directive '%j' is not compatible with ISO year directive '%G'. Use '%Y' instead.
+'10 1' '%V %u' ValueError ISO week directive '%V' must be used with the ISO year directive '%G' and a weekday directive ('%A', '%a', '%w', or '%u').
+'% 5' '%% %d' (1900, 1, 5, 0, 0, 0, 4, 5, -1) None None
+'5%' '%d%%' (1900, 1, 5, 0, 0, 0, 4, 5, -1) None None
+struct_time 2023-11-14 22:13:20 Tue Nov 14 22:13:20 2023
+```
+
