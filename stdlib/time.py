@@ -12,6 +12,10 @@ locale.  strptime() matches one directive at a time and does not go back to
 try a shorter match for an earlier one, and gives no warning for a day of
 the month parsed without a year.  tzset() and get_clock_info() are not here
 yet.
+
+@author [Jon Ruttan](jonruttan@gmail.com)
+@copyright 2026 Jon Ruttan
+@license MIT No Attribution (MIT-0)
 """
 
 import _time
