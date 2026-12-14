@@ -243,6 +243,7 @@ rarely touch the same lines.
 | `collections` | x | `lib/python/collections.x` |
 | `copy` | Python | `stdlib/copy.py` |
 | `dataclasses` | Python | `stdlib/dataclasses.py` |
+| `datetime` | Python | `stdlib/datetime.py`, on `time` |
 | `enum` | Python | `stdlib/enum.py` |
 | `errno` | x | `lib/python/runtime-flow.x` |
 | `functools` | Python | `stdlib/functools.py` |
