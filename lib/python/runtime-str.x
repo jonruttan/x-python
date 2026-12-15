@@ -735,6 +735,18 @@
 (def %py-format-spec
   (fn (_ v spec)
     (match
+      ; a class's own __format__ answers for its instances, whatever the
+      ; spec and wherever the field is: format(), str.format and an f-string
+      ; all come through here
+      ((if (python-obj-is v)
+         (not (null? (%py-method-find (python-type-of v) "__format__")))
+         #f)
+        (let ((r (%py-call (%py-getattr v "__format__") (python-str-of-x spec))))
+          (if (python-str-is r)
+            (ps->x (python-str-cps r))
+            (Err raise (lit type)
+              (Str8 append "__format__ must return a str, not "
+                (python-class-name (python-type-of r))) ()))))
       ((Str8 =? spec "") (python-str v))
       ; an instance of a class over int or float formats the number it
       ; carries, as int.__format__ and float.__format__ do

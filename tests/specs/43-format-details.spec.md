@@ -59,3 +59,20 @@ yes
 1
 2
 ```
+
+### a class's own __format__ answers in format(), str.format and f-strings
+
+```python
+(python-run "class C:\n    def __format__(self, spec):\n        return \"<\" + spec + \">\"\n    def __repr__(self):\n        return \"R\"\nclass D(C):\n    pass\nclass N(int):\n    def __format__(self, spec):\n        return \"n\" + spec\nclass Bad:\n    def __format__(self, spec):\n        return 5\nclass Plain:\n    def __str__(self):\n        return \"plain\"\nx = C()\nprint(format(x), format(x, \"%d.%m\"), \"{}\".format(x), \"{:%d.%m.%Y}\".format(x), \"{0:ab} {0!r} {0!s}\".format(x))\nprint(f\"{x}\", f\"{x:%b %d}\", f\"{x:ab}\", f\"{x!r}\", f\"{x!r:>4}\", f\"{x:{'>'}{4}}\")\nprint(format(D(), \"q\"), f\"{D():w}\", f\"{N(7):03d}\", \"{:>5}\".format(N(7)), f\"{N(7) + 1:03d}\")\nprint(f\"{Plain()}\", format(Plain()), \"{!s:>7}\".format(Plain()))\nfor f in (lambda: format(Bad()), lambda: f\"{Bad():x}\", lambda: \"{}\".format(Bad())):\n    try:\n        f()\n    except TypeError as e:\n        print(e)\n")
+```
+---
+```output
+<> <%d.%m> <> <%d.%m.%Y> <ab> R R
+<> <%b %d> <ab> R    R <>4>
+<q> <w> n03d n>5 008
+plain plain   plain
+__format__ must return a str, not int
+__format__ must return a str, not int
+__format__ must return a str, not int
+```
+
