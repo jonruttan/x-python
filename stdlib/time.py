@@ -7,8 +7,15 @@ Divergences: there is no monotonic clock among the platform's doors, so
 monotonic() and perf_counter() read the wall clock and can step when it is
 set.  The clocks tick in microseconds, so the _ns readings end in three
 zeros.  mktime() lets the C library decide whether daylight time is in
-force and does not read tm_isdst.  strftime() formats in the C locale.
-strptime(), tzset() and get_clock_info() are not here yet.
+force and does not read tm_isdst.  strftime() and strptime() work in the C
+locale.  strptime() matches one directive at a time and does not go back to
+try a shorter match for an earlier one, and gives no warning for a day of
+the month parsed without a year.  tzset() and get_clock_info() are not here
+yet.
+
+@author [Jon Ruttan](jonruttan@gmail.com)
+@copyright 2026 Jon Ruttan
+@license MIT No Attribution (MIT-0)
 """
 
 import _time
@@ -16,7 +23,8 @@ import _time
 __all__ = ["altzone", "asctime", "ctime", "daylight", "gmtime", "localtime",
            "mktime", "monotonic", "monotonic_ns", "perf_counter",
            "perf_counter_ns", "process_time", "process_time_ns", "sleep",
-           "strftime", "struct_time", "time", "time_ns", "timezone", "tzname"]
+           "strftime", "strptime", "struct_time",
+           "time", "time_ns", "timezone", "tzname"]
 
 _FIELDS = ("tm_year", "tm_mon", "tm_mday", "tm_hour", "tm_min", "tm_sec",
            "tm_wday", "tm_yday", "tm_isdst")
@@ -92,7 +100,7 @@ def _civil(secs, isdst):
     """The nine fields of SECS seconds past the epoch, read as UTC."""
     days = secs // 86400
     rem = secs - days * 86400
-    year = 1970 + days // 366
+    year = 1970 + days // (366 if days >= 0 else 365)
     while _days_before_year(year + 1) <= days:
         year += 1
     yday = days - _days_before_year(year)
@@ -379,7 +387,7 @@ def _directive(c, f, t):
         return _offset(-(altzone if f[8] > 0 else timezone))
     if c == "Z":
         z = _zone_of(t)
-        if z is not None:
+        if z is not None and z[0] is not None:
             return z[0]
         if f[8] < 0:
             return ""
@@ -414,3 +422,305 @@ def strftime(format, t=None):
         out.append("%" + c if piece is None else piece)
         i = j + 2
     return "".join(out)
+
+
+# --- strptime ---------------------------------------------------------------
+
+# A numeric directive: the widest run of digits it may take, and the range
+# the value has to fall in.  A narrower run is tried when a wider one is out
+# of range, so "24" under %H is the hour 2 with a 4 left over.
+_NUMBERS = {
+    "d": (2, 1, 31), "e": (2, 1, 31), "H": (2, 0, 23), "I": (2, 1, 12),
+    "j": (3, 1, 366), "m": (2, 1, 12), "M": (2, 0, 59), "S": (2, 0, 61),
+    "U": (2, 0, 53), "W": (2, 0, 53), "V": (2, 0, 53), "w": (1, 0, 6),
+    "u": (1, 1, 7), "f": (6, 0, 999999),
+}
+_EXPANSIONS = {"c": "%a %b %d %H:%M:%S %Y", "x": "%m/%d/%y",
+               "X": "%H:%M:%S", "T": "%H:%M:%S"}
+_KNOWN = "aAbBcdefGHIjmMpSTuUVwWxXyYzZ%"
+_DIGITS = "0123456789"
+_BLANKS = " \t\n\r\x0b\x0c"
+
+
+def _digits(data, i, most):
+    """How many of the next MOST characters of DATA at I are digits."""
+    n = 0
+    while n < most and i + n < len(data) and data[i + n] in _DIGITS:
+        n += 1
+    return n
+
+
+def _number(data, i, c):
+    """(value, next index, text) for the numeric directive C at I, or None."""
+    most, low, high = _NUMBERS[c]
+    width = _digits(data, i, most)
+    while width > 0:
+        value = int(data[i:i + width])
+        if low <= value <= high:
+            return value, i + width, data[i:i + width]
+        width -= 1
+    if c in "deI" and data[i:i + 1] == " " and data[i + 1:i + 2] in "123456789" and data[i + 1:i + 2]:
+        return int(data[i + 1]), i + 2, data[i:i + 2]
+    return None
+
+
+def _fixed(data, i, width):
+    """(value, next index) for exactly WIDTH digits at I, or None."""
+    if _digits(data, i, width) != width:
+        return None
+    return int(data[i:i + width]), i + width
+
+
+def _name(data, i, names):
+    """(index in NAMES, next index) for the longest name at I, any case."""
+    best = None
+    for k in range(len(names)):
+        name = names[k]
+        if name and data[i:i + len(name)].lower() == name.lower():
+            if best is None or len(name) > len(names[best]):
+                best = k
+    if best is None:
+        return None
+    return best, i + len(names[best])
+
+
+def _utc_offset(data, i):
+    """(seconds east, next index) for a %z offset at I, or None."""
+    if data[i:i + 1] == "Z":
+        return 0, i + 1
+    sign = data[i:i + 1]
+    if sign not in ("+", "-") or _digits(data, i + 1, 2) != 2:
+        return None
+    hours = int(data[i + 1:i + 3])
+    j = i + 3
+    if data[j:j + 1] == ":":
+        j += 1
+    if _digits(data, j, 2) != 2 or data[j] > "5":
+        return None
+    total = hours * 3600 + int(data[j:j + 2]) * 60
+    j += 2
+    k = j + 1 if data[j:j + 1] == ":" else j
+    if _digits(data, k, 2) == 2 and data[k] <= "5":
+        total += int(data[k:k + 2])
+        j = k + 2
+        if data[j:j + 1] == "." and _digits(data, j + 1, 6) > 0:
+            j += 1 + _digits(data, j + 1, 6)
+    return (-total if sign == "-" else total), j
+
+
+def _expand(format):
+    """FORMAT with %c, %x, %X and %T written out, checked for bad directives."""
+    out = []
+    i = 0
+    while i < len(format):
+        ch = format[i]
+        if ch != "%":
+            out.append(ch)
+            i += 1
+            continue
+        if i + 1 >= len(format):
+            raise ValueError("stray %% in format '%s'" % format)
+        c = format[i + 1]
+        if c not in _KNOWN:
+            raise ValueError("'%s' is a bad directive in format '%s'" % (c, format))
+        out.append(_EXPANSIONS.get(c, "%" + c))
+        i += 2
+    return "".join(out)
+
+
+def _ordinal(year, month, day):
+    """Days from 1970-01-01 to the date, which has to exist."""
+    length = (31, 29 if _leap(year) else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)[month - 1]
+    if day < 1 or day > length:
+        raise ValueError("day %d must be in range 1..%d for month %d in year %d"
+                         % (day, length, month, year))
+    before = _BEFORE[month - 1] + (1 if month > 2 and _leap(year) else 0)
+    return _days_before_year(year) + before + day - 1
+
+
+def _iso_start(year):
+    """Days from 1970-01-01 to the Monday that opens ISO year YEAR."""
+    jan4 = _days_before_year(year) + 3
+    return jan4 - (jan4 + 3) % 7
+
+
+def _strptime(data, format):
+    """(nine fields, zone name, seconds east, microseconds) parsed from DATA."""
+    args = (data, format)
+    for k in range(2):
+        if not isinstance(args[k], str):
+            raise TypeError("strptime() argument %d must be str, not %s"
+                            % (k, type(args[k])))
+    fmt = _expand(format)
+    found = {}
+    i = 0
+    j = 0
+    bad = False
+    while j < len(fmt):
+        ch = fmt[j]
+        if ch in _BLANKS:
+            while j < len(fmt) and fmt[j] in _BLANKS:
+                j += 1
+            start = i
+            while i < len(data) and data[i] in _BLANKS:
+                i += 1
+            if i == start:
+                bad = True
+                break
+            continue
+        if ch != "%":
+            if data[i:i + 1].lower() != ch.lower():
+                bad = True
+                break
+            i += 1
+            j += 1
+            continue
+        c = fmt[j + 1]
+        j += 2
+        got = None
+        if c == "%":
+            if data[i:i + 1] == "%":
+                got = (None, i + 1)
+        elif c in _NUMBERS:
+            got = _number(data, i, c)
+        elif c == "Y" or c == "G":
+            got = _fixed(data, i, 4)
+        elif c == "y":
+            got = _fixed(data, i, 2)
+        elif c == "a":
+            got = _name(data, i, [d[:3] for d in _DAYS])
+        elif c == "A":
+            got = _name(data, i, _DAYS)
+        elif c == "b":
+            got = _name(data, i, [m[:3] for m in _MONTHS])
+        elif c == "B":
+            got = _name(data, i, _MONTHS)
+        elif c == "p":
+            got = _name(data, i, ("AM", "PM"))
+        elif c == "z":
+            got = _utc_offset(data, i)
+        elif c == "Z":
+            zones = ("UTC", "GMT", tzname[0], tzname[1])
+            got = _name(data, i, zones)
+            if got is not None:
+                got = ((got[0], data[i:got[1]]), got[1])
+        if got is None:
+            bad = True
+            break
+        if c == "f":
+            found[c] = int((got[2] + "000000")[:6])
+        elif c != "%":
+            found[c] = got[0]
+        i = got[1]
+    if bad:
+        raise ValueError("time data %r does not match format %r" % (data, format))
+    if i != len(data):
+        raise ValueError("unconverted data remains: %s" % data[i:])
+
+    year = found.get("Y")
+    if year is None and "y" in found:
+        year = found["y"] + (2000 if found["y"] <= 68 else 1900)
+    month = found.get("m", 1)
+    if "b" in found:
+        month = found["b"] + 1
+    if "B" in found:
+        month = found["B"] + 1
+    day = found.get("d", found.get("e", 1))
+    hour = found.get("H", 0)
+    if "I" in found:
+        hour = found["I"]
+        half = found.get("p")
+        if half == 0 and hour == 12:
+            hour = 0
+        elif half == 1 and hour != 12:
+            hour += 12
+    weekday = None
+    if "a" in found:
+        weekday = found["a"]
+    if "A" in found:
+        weekday = found["A"]
+    if "w" in found:
+        weekday = (found["w"] + 6) % 7
+    if "u" in found:
+        weekday = found["u"] - 1
+    julian = found.get("j")
+    iso_year = found.get("G")
+    iso_week = found.get("V")
+    week = None
+    monday_first = True
+    if "U" in found:
+        week = found["U"]
+        monday_first = False
+    if "W" in found:
+        week = found["W"]
+        monday_first = True
+
+    if iso_year is not None:
+        if julian is not None:
+            raise ValueError("Day of the year directive '%j' is not compatible with "
+                             "ISO year directive '%G'. Use '%Y' instead.")
+        if iso_week is None or weekday is None:
+            raise ValueError("ISO year directive '%G' must be used with the ISO week "
+                             "directive '%V' and a weekday directive ('%A', '%a', "
+                             "'%w', or '%u').")
+    elif iso_week is not None:
+        if year is None or weekday is None:
+            raise ValueError("ISO week directive '%V' must be used with the ISO year "
+                             "directive '%G' and a weekday directive ('%A', '%a', "
+                             "'%w', or '%u').")
+        raise ValueError("ISO week directive '%V' is incompatible with the year "
+                         "directive '%Y'. Use the ISO year '%G' instead.")
+
+    leap_default = False
+    if year is None:
+        if month == 2 and day == 29:
+            year = 1904
+            leap_default = True
+        else:
+            year = 1900
+
+    days = None
+    if julian is None and weekday is not None:
+        if week is not None:
+            first = (_days_before_year(year) + 3) % 7
+            wd = weekday
+            if not monday_first:
+                first = (first + 1) % 7
+                wd = (wd + 1) % 7
+            if week == 0:
+                julian = 1 + wd - first
+            else:
+                julian = 1 + (7 - first) % 7 + 7 * (week - 1) + wd
+        elif iso_year is not None:
+            if iso_week < 1 or iso_week > (_iso_start(iso_year + 1) - _iso_start(iso_year)) // 7:
+                raise ValueError("Invalid week: %d" % iso_week)
+            days = _iso_start(iso_year) + 7 * (iso_week - 1) + weekday
+    if days is None:
+        if julian is None:
+            days = _ordinal(year, month, day)
+        else:
+            days = _days_before_year(year) + julian - 1
+            if julian <= 0:
+                julian += 366 if _leap(year - 1) else 365
+    civil = _civil(days * 86400, -1)
+    year, month, day = civil[0], civil[1], civil[2]
+    if weekday is None:
+        weekday = civil[6]
+    isdst = -1
+    zone = None
+    if "Z" in found:
+        which, zone = found["Z"]
+        if which < 2 or not (tzname[0] == tzname[1] and daylight):
+            isdst = 1 if which == 3 and tzname[0].lower() != tzname[1].lower() else 0
+    if leap_default:
+        year = 1900
+    return ((year, month, day, hour, found.get("M", 0), found.get("S", 0),
+             weekday, civil[7] if julian is None else julian, isdst), zone, found.get("z"), found.get("f", 0))
+
+
+def strptime(data_string, format="%a %b %d %H:%M:%S %Y"):
+    """The struct_time that DATA_STRING spells when read by FORMAT."""
+    fields, zone, offset, _ = _strptime(data_string, format)
+    t = struct_time(fields)
+    t._zone = (zone, offset)
+    return t
