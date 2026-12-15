@@ -1585,7 +1585,7 @@
         ((%py-list-is obj)
           (python-list-new
             (%py-sl-pick (%py-list-peek obj)
-              (%py-slice-idxs (python-length (%py-list-peek obj)) start stop st) ())))
+              (%py-slice-idxs (%py-list-count obj) start stop st) ())))
         ((python-tuple-is obj)
           (python-tuple-new
             (%py-sl-pick (python-tuple-elems obj)

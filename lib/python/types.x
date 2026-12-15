@@ -86,27 +86,43 @@
 (def %py-t-th-float ())
 (def %py-t-float? (fn (_ v) (eq? (type-of v) %py-t-th-float)))
 
-; THE CELL IS (TAIL . ELEMS), AND TAIL IS WHAT MAKES APPEND O(1).  An append
-; used to rebuild the whole element list, and `l += [x]` copied it too, so a
-; loop of N of either was quadratic.  TAIL is the last pair of ELEMS while
-; this list is the only holder of that spine, and nil once anything else may
-; hold it.  A grow with a TAIL hangs fresh pairs on it in place; a grow
-; without one copies the spine first, once, and holds the copy alone.
+; THE CELL IS (META . ELEMS), AND META IS (TAIL . COUNT).
+;   TAIL IS WHAT MAKES APPEND O(1).  An append used to rebuild the whole
+; element list, and `l += [x]` copied it too, so a loop of N of either was
+; quadratic.  TAIL is the last pair of ELEMS while this list is the only
+; holder of that spine, and nil once anything else may hold it.  A grow with
+; a TAIL hangs fresh pairs on it in place; a grow without one copies the
+; spine first, once, and holds the copy alone.
 ;   A READER THAT KEEPS THE ELEMENTS DROPS TAIL.  An iterator, a copy, a
 ; slice that shares a suffix, a tuple, the right side of `a + b`: each reads
 ; through python-list-elems, which drops it, so the next grow copies and
 ; nothing that saw the old spine sees it change.  A read that keeps nothing
 ; (a length, a subscript, a repr, a compare) goes through %py-list-peek and
-; leaves TAIL, so it does not cost the append after it a copy.  Every other
-; change hangs a new spine with %py-list-set!, which drops TAIL as well.
-(def %py-list-share (fn (_ c) (do (%set-first! c ()) (rest c))))
+; leaves TAIL, so it does not cost the append after it a copy.
+;   COUNT IS WHAT MAKES len O(1).  len and every subscript counted the whole
+; list, so a loop that read either on a growing list was quadratic too.
+; COUNT is the length of ELEMS, or nil where it is not known; the first read
+; that needs it counts once and keeps it, and every grow, store and delete
+; keeps it right.  Sharing the spine leaves it: the elements are the same.
+;   A NEW SPINE hangs with %py-list-set!, which drops TAIL and forgets
+; COUNT, or with %py-list-set-n!, for a caller that knows how long it is.
+(def %py-list-share (fn (_ c) (do (%set-first! (first c) ()) (rest c))))
 (def python-list-elems (fn (_ v) (%py-list-share (first (python-native-of v)))))
 (def %py-list-peek (fn (_ v) (rest (first (python-native-of v)))))
-(def %py-list-set!
-  (fn (_ v new)
+(def %py-list-set-n!
+  (fn (_ v new n)
     (let ((c (first (python-native-of v))))
-      (do (%set-first! c ()) (%set-rest! c new) ()))))
-(def python-list-new (fn (_ elems) (make-instance %py-list (pair () elems))))
+      (do (%set-first! (first c) ()) (%set-rest! (first c) n) (%set-rest! c new) ()))))
+(def %py-list-set! (fn (_ v new) (%py-list-set-n! v new ())))
+(def python-list-new (fn (_ elems) (make-instance %py-list (pair (pair () ()) elems))))
+; the length, counted the first time something asks for it
+(def %py-list-count
+  (fn (_ v)
+    (let ((c (first (python-native-of v))))
+      (let ((n (rest (first c))))
+        (if (null? n)
+          (let ((k (List length (rest c)))) (do (%set-rest! (first c) k) k))
+          n)))))
 ; fresh pairs for the elements L, as (FIRST . LAST), nil for none
 (def %py-spine-hang (fn (_ at x) (let ((p (list x))) (do (%set-rest! at p) p))))
 (def %py-spine-link
@@ -118,24 +134,58 @@
 (def %py-list-tail!
   (fn (_ c)
     (match
-      ((not (null? (first c))) (first c))
+      ((not (null? (first (first c)))) (first (first c)))
       ((null? (rest c)) ())
       (#t
         (let ((cp (%py-spine-copy (rest c))))
-          (do (%set-rest! c (first cp)) (%set-first! c (rest cp)) (rest cp)))))))
-; hang the fresh pairs CP, (FIRST . LAST), on the end of v's elements
+          (do (%set-rest! c (first cp)) (%set-first! (first c) (rest cp)) (rest cp)))))))
+; hang the K fresh pairs CP, (FIRST . LAST), on the end of v's elements
 (def %py-list-hang!
-  (fn (_ v cp)
+  (fn (_ v cp k)
     (if (null? cp)
       ()
       (let ((c (first (python-native-of v))))
-        (let ((tl (%py-list-tail! c)))
+        (let ((tl (%py-list-tail! c)) (n (rest (first c))))
           (do
             (if (null? tl) (%set-rest! c (first cp)) (%set-rest! tl (first cp)))
-            (%set-first! c (rest cp))
+            (%set-first! (first c) (rest cp))
+            (if (null? n) () (%set-rest! (first c) (+ n k)))
             ()))))))
-(def %py-list-push! (fn (_ v x) (let ((p (list x))) (%py-list-hang! v (pair p p)))))
-(def %py-list-grow! (fn (_ v xs) (%py-list-hang! v (%py-spine-copy xs))))
+(def %py-list-push! (fn (_ v x) (let ((p (list x))) (%py-list-hang! v (pair p p) 1))))
+(def %py-list-grow!
+  (fn (_ v xs) (%py-list-hang! v (%py-spine-copy xs) (List length xs))))
+; STORES AND DELETES CHANGE THE SPINE IN PLACE, once this list holds it alone,
+; where they used to rebuild it and drop TAIL, so the append after a pop
+; copied the whole list.  Dropping the first element only moves ELEMS on,
+; which touches no pair, so it needs no copy even when the spine is shared.
+; K is in range; the callers check.
+; The walk is spelled in match, eq? and int- because the generic `if`, `=`
+; and `-` cost ten times the objects a step: about 114 against 11, so a
+; pop from the end of a 2,000-element list made a quarter of a million.
+(def %py-pair-at
+  (fn (self l k) (match ((eq? k 0) l) (#t (self (rest l) (int- k 1))))))
+(def %py-list-store!
+  (fn (_ v k x)
+    (let ((c (first (python-native-of v))))
+      (do (%py-list-tail! c) (%set-first! (%py-pair-at (rest c) k) x) ()))))
+(def %py-list-drop!
+  (fn (_ v k)
+    (let ((c (first (python-native-of v))))
+      (let ((n (%py-list-count v)))
+        (if (= k 0)
+          (do
+            (%set-rest! c (rest (rest c)))
+            (if (= n 1) (%set-first! (first c) ()) ())
+            (%set-rest! (first c) (- n 1))
+            ())
+          (do
+            (%py-list-tail! c)
+            (let ((p (%py-pair-at (rest c) (- k 1))))
+              (do
+                (%set-rest! p (rest (rest p)))
+                (if (= k (- n 1)) (%set-first! (first c) p) ())
+                (%set-rest! (first c) (- n 1))
+                ()))))))))
 (def %py-list-is (fn (_ v) (type? v %py-list)))
 
 ; --- PY-LIST -----------------------------------------------------------------
@@ -162,7 +212,7 @@
       ; len() reaches this through the runtime's %py-len, which still dispatches
       ; across str and dict; registering it here is what makes the type honest
       ; to anything else that asks.
-      (pair (lit length) (fn (_ self) (python-length (rest (first self)))))
+      (pair (lit length) (fn (_ self) (%py-list-count self)))
       ; SUBSCRIPTING IS A CALL.  x dispatches `(v i)` through a type's `call`
       ; handler, so `lst[0]` needs no runtime function at all -- and negative
       ; indices and IndexError, which are Python and not x, are stated here
@@ -171,7 +221,7 @@
         (lit call)
         (fn (_ self . args)
           (def l (rest (first self)))
-          (def n (python-length l))
+          (def n (%py-list-count self))
           (def i (first args))
           ; `x[1.0]` is a TypeError in Python, not an index -- and without
           ; this check the float silently truncates to a working index, the

@@ -332,7 +332,7 @@
       ((%py-range-is v) (%py-range-len v))
       ((python-dict? v) (python-length (python-dict-entries v)))
       ((python-tuple-is v) (python-length (python-tuple-elems v)))
-      ((python-list? v) (python-length (%py-list-peek v)))
+      ((python-list? v) (%py-list-count v))
       ((python-set-is v) (python-length (python-set-elems v)))
       ((%py-view-is v) (python-length (%py-view-elems v)))
       ((python-str-is v) (pb-len (python-str-cps v)))
@@ -545,11 +545,11 @@
       ((not (python-list? obj))
         (Err raise (lit type) "object does not support item assignment" ()))
       (#t
-        (let ((n (python-length (python-list-elems obj))) (j (%py-seq-index i "list")))
+        (let ((n (%py-list-count obj)) (j (%py-seq-index i "list")))
           (let ((k (if (< j 0) (+ n j) j)))
             (if (if (< k 0) #t (>= k n))
               (Err raise (lit index) "list assignment index out of range" ())
-              (%py-list-set! obj (python-set-nth (python-list-elems obj) k v)))))))))
+              (%py-list-store! obj k v))))))))
 
 ; The escape continuation a `return` invokes.  Fetched rather than assumed
 ; global, the way every other prim in this bundle is reached.
@@ -1046,7 +1046,15 @@
 ; anything; and the length it counted went stale for a bound method kept
 ; across a change.  A method counts the list when it is called, if it needs
 ; to, and reads it with %py-list-peek where it keeps nothing.
-(def %py-list-n (fn (_ obj) (python-length (%py-list-peek obj))))
+(def %py-list-n (fn (_ obj) (%py-list-count obj)))
+; the position a store or a delete names, or IndexError
+(def %py-list-slot
+  (fn (_ obj i)
+    (let ((n (%py-list-count obj)))
+      (let ((k (%py-list-norm-i n i)))
+        (if (if (< k 0) #t (>= k n))
+          (Err raise (lit index) "list assignment index out of range" ())
+          k)))))
 (def %py-list-attr
   (fn (_ obj name)
     (match
@@ -1061,7 +1069,8 @@
         (fn (_ it) (%py-list-grow! obj (python-iter-elems it))))
       ((Str8 =? name "insert")
         (fn (_ i v)
-          (%py-list-set! obj (python-els-insert-at (python-list-elems obj) (python-list-clamp (%py-list-n obj) i 0) v))))
+          (let ((n (%py-list-n obj)))
+            (%py-list-set-n! obj (python-els-insert-at (python-list-elems obj) (python-list-clamp n i 0) v) (+ n 1)))))
       ; The keyword door hands sort exactly two slots (key, reverse); a
       ; call that arrives with any other count gave positional arguments,
       ; which sort does not take.
@@ -1073,10 +1082,10 @@
           (let ((key (python-opt a 0 ())))
             (let ((rev (python-opt a 1 #f)))
               (let ((l (%py-msort-by (python-list-elems obj) (if (null? key) %py-ident key))))
-                (%py-list-set! obj (if (%py-truthy rev) (python-reverse l) l)))))))
+                (%py-list-set-n! obj (if (%py-truthy rev) (python-reverse l) l) (%py-list-n obj)))))))
       ((Str8 =? name "reverse")
-        (fn (_) (%py-list-set! obj (python-reverse (python-list-elems obj)))))
-      ((Str8 =? name "clear") (fn (_) (%py-list-set! obj ())))
+        (fn (_) (%py-list-set-n! obj (python-reverse (python-list-elems obj)) (%py-list-n obj))))
+      ((Str8 =? name "clear") (fn (_) (%py-list-set-n! obj () 0)))
       ((Str8 =? name "copy")
         (fn (_) (python-list-new (python-list-elems obj))))
       ((Str8 =? name "count")
@@ -1096,7 +1105,7 @@
           (let ((i (python-els-index (%py-list-peek obj) 0 (%py-list-n obj) v)))
             (if (< i 0)
               (error (python-instantiate python-exc-ValueError (list "list.remove(x): x not in list")))
-              (%py-list-set! obj (python-els-drop-at (python-list-elems obj) i))))))
+              (%py-list-drop! obj i)))))
       ((Str8 =? name "pop")
         (fn (_ . a)
           (let ((n (%py-list-n obj)))
@@ -1106,14 +1115,12 @@
                 (if (if (< i 0) #t (>= i n))
                   (Err raise (lit index) "pop index out of range" ())
                   (let ((v (List ref i (%py-list-peek obj))))
-                    (%seq (%py-list-set! obj (python-els-drop-at (python-list-elems obj) i)) v))))))))
+                    (%seq (%py-list-drop! obj i) v))))))))
       ((Str8 =? name "__getitem__") (fn (_ i) (%py-index obj i)))
       ((Str8 =? name "__setitem__")
-        (fn (_ i v)
-          (%py-list-set! obj (python-els-set-at (python-list-elems obj) (%py-list-norm-i (%py-list-n obj) i) v))))
+        (fn (_ i v) (%py-list-store! obj (%py-list-slot obj i) v)))
       ((Str8 =? name "__delitem__")
-        (fn (_ i)
-          (%py-list-set! obj (python-els-drop-at (python-list-elems obj) (%py-list-norm-i (%py-list-n obj) i)))))
+        (fn (_ i) (%py-list-drop! obj (%py-list-slot obj i))))
       (#t (python-class-row-attr %py-cls-list obj name "list")))))
 
 ; A tuple's count and index, read as a list's are, and the tuple class's rows
