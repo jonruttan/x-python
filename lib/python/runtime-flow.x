@@ -1975,11 +1975,23 @@
           (if (eq? (%py-layout-base bases ()) #f)
             (Err raise (lit type)
               "multiple bases have instance lay-out conflict" ())
-            (let ((cls (python-class-new name bases methods (Str8 append "__main__." name))))
+            ; the namespace's __qualname__ is taken out of the rows, as
+            ; type.__new__ takes it out of the dict (%py-class-attr)
+            (let ((cls (python-class-new name bases (%py-qual-row methods)
+                         (Str8 append "__main__." name))))
               ; __set_name__ IS CALLED AS THE CLASS IS MADE, once per attribute
               ; that wants it, with the owner and the name it was written
               ; under -- the only moment a descriptor can learn its name.
               (%seq (%py-set-names cls methods) cls))))))))
+
+; ROWS with a __qualname__ row moved under "%qualname".
+(def %py-qual-row
+  (fn (self rows)
+    (match
+      ((null? rows) ())
+      ((Str8 =? (first (first rows)) "__qualname__")
+        (pair (pair "%qualname" (rest (first rows))) (rest rows)))
+      (#t (pair (first rows) (self (rest rows)))))))
 
 ; The first base that refuses to be one, or nil.
 (def %py-final-base

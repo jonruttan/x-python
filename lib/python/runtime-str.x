@@ -214,6 +214,7 @@
        (if (null? rows) ()
          (if (match ((Str8 =? (first (first rows)) "%ctor") #t)
                ((Str8 =? (first (first rows)) "%meta") #t)
+               ((Str8 =? (first (first rows)) "%qualname") #t)
                (#t (Str8 =? (first (first rows)) "%final")))
            (go (rest rows))
            ; __dict__ IS A DICT, so the names cross over: they are the
@@ -278,6 +279,14 @@
       ; other way has none of its own, and is builtins' or the program's
       ((if (Str8 =? name "__module__") (null? (%py-method-owner cls name)) #f)
         (python-str-of-x (if (%py-class-builtin? cls) "builtins" "__main__")))
+      ; __qualname__ IS THE CLASS'S OWN AND NOBODY ELSE'S: not in its
+      ; __dict__, not inherited, not read off an instance.  The class body
+      ; binds it and %py-mkclass moves it under "%qualname", a key no Python
+      ; name can spell; a class with none -- a builtin type, one type() made
+      ; from a dict without it -- goes by its name.
+      ((Str8 =? name "__qualname__")
+        (let ((e (python-alist-find "%qualname" (%py-class-methods cls))))
+          (if (null? e) (python-str-of-x (python-class-name cls)) (rest e))))
       (#t (%py-class-walk cls name)))))
 
 ; THE CLASS'S OWN METHODS ARE ASKED FIRST, and the builtin instance surface
