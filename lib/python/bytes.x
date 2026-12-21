@@ -284,14 +284,17 @@
         a))))
 
 ; --- pad ---------------------------------------------------------------------
-; The EXTRA byte goes on the right, which is what Python does and the only
-; part of center anyone gets wrong.
+; The EXTRA byte goes on the right, except when the width itself is odd:
+; then it goes on the left, as CPython's pad does ('ab'.center(3) is ' ab',
+; 'ab'.center(5) is '  ab ', 'a'.center(4) is ' a  ').
 (def %pb-fill (fn (_ n c) (%pb-repeat (list c) n ())))
 (def %pb-center
   (fn (_ l w c)
     (let ((n (List length l)))
       (if (<= w n) l
-        (let ((left (Num quotient (- w n) 2)))
+        (let ((left (+ (Num quotient (- w n) 2)
+                       (if (= (Num modulo (- w n) 2) 0) 0
+                         (if (= (Num modulo w 2) 0) 0 1)))))
           (%pb-cat (%pb-fill left c) (%pb-cat l (%pb-fill (- (- w n) left) c))))))))
 ; expandtabs: each tab becomes the spaces to the next multiple of size, the
 ; column counted from the last newline or carriage return; a size of 0 or

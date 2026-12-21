@@ -1562,9 +1562,11 @@
             (Str8 append (python-str (python-length a)) " given)")))
         ()))))
 
+; the fill byte of center, ljust and rjust: a one-byte bytes or bytearray,
+; given as the second argument, else a space
 (def %py-b-fill
   (fn (_ args)
-    (let ((c (%py-b-opt args 1 ()))) (if (null? c) 32 (first c)))))
+    (let ((c (%py-b-opt args 1 ()))) (if (null? c) 32 (first (%py-b-arg c))))))
 ; the sequence a join walks
 (def %py-b-seq
   (fn (self v)
