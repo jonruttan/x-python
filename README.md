@@ -239,6 +239,7 @@ rarely touch the same lines.
 | `array` | x | `lib/python/array.x` |
 | `bisect` | Python | `stdlib/bisect.py` |
 | `builtins` | x | `lib/python/runtime-flow.x` |
+| `calendar` | Python | `stdlib/calendar.py`, on `datetime` |
 | `cmath` | x | `lib/python/cmath.x` |
 | `collections` | x | `lib/python/collections.x` |
 | `copy` | Python | `stdlib/copy.py` |
