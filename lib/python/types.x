@@ -93,10 +93,11 @@
 ; holder of that spine, and nil once anything else may hold it.  A grow with
 ; a TAIL hangs fresh pairs on it in place; a grow without one copies the
 ; spine first, once, and holds the copy alone.
-;   A READER THAT KEEPS THE ELEMENTS DROPS TAIL.  An iterator, a copy, a
-; slice that shares a suffix, a tuple, the right side of `a + b`: each reads
-; through python-list-elems, which drops it, so the next grow copies and
-; nothing that saw the old spine sees it change.  A read that keeps nothing
+;   A READER THAT KEEPS THE ELEMENTS DROPS TAIL.  A copy, a slice that
+; shares a suffix, a tuple, the right side of `a + b`: each reads through
+; python-list-elems, which drops it, so the next grow copies and nothing
+; that saw the old spine sees it change.  A loop is the exception: it is
+; meant to see the change, so it reads the list itself (%py-live-pull!).  A read that keeps nothing
 ; (a length, a subscript, a repr, a compare) goes through %py-list-peek and
 ; leaves TAIL, so it does not cost the append after it a copy.
 ;   COUNT IS WHAT MAKES len O(1).  len and every subscript counted the whole
@@ -168,6 +169,21 @@
   (fn (_ v k x)
     (let ((c (first (python-native-of v))))
       (do (%py-list-tail! c) (%set-first! (%py-pair-at (rest c) k) x) ()))))
+; A DELETE GIVES ELEMS A NEW FIRST PAIR, so a loop part way through the list
+; sees that its place may have moved (%py-live-pull!).  Every other change
+; that moves elements already hangs a new ELEMS; a delete past the first
+; unlinks in place and would not, so it copies the first pair, which costs
+; one pair.  TAIL follows it when the list is one element long.
+(def %py-list-new-head!
+  (fn (_ c)
+    (let ((h (rest c)))
+      (if (null? h)
+        ()
+        (let ((h2 (pair (first h) (rest h))))
+          (do
+            (%set-rest! c h2)
+            (if (same? (first (first c)) h) (%set-first! (first c) h2) ())
+            ()))))))
 (def %py-list-drop!
   (fn (_ v k)
     (let ((c (first (python-native-of v))))
@@ -185,6 +201,7 @@
                 (%set-rest! p (rest (rest p)))
                 (if (= k (- n 1)) (%set-first! (first c) p) ())
                 (%set-rest! (first c) (- n 1))
+                (%py-list-new-head! c)
                 ()))))))))
 (def %py-list-is (fn (_ v) (type? v %py-list)))
 

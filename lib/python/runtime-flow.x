@@ -2676,6 +2676,7 @@
         ; a range is read a step at a time too, never built, and a stream a
         ; line at a time
         (match
+          ((%py-list-is v) (%py-live-open v))
           ((%py-range-is v) (%py-range-iter v))
           ; a class its metaclass makes iterable, pulled as an object is
           ((if (%py-class-is v) (%py-meta-has? v "__iter__") #f)
@@ -2686,10 +2687,62 @@
             (list (lit %py-cursor)
               (fn (_) (let ((l (python-io-line! v))) (if (null? l) %py-gen-done l)))))
           (#t (pair (elems) ())))))))
+; A LOOP OVER A LIST READS THE LIST AS IT IS AT EACH STEP, as CPython's does:
+; a store ahead of the loop is seen, an append is reached, and a delete or an
+; insert moves what the next index finds.  The source is
+; (%py-live V I Q E0): the list, how many items it has given, the pair it
+; gave last, and the ELEMS that pair was found in.  While ELEMS is the same
+; pair the next item is Q's rest, one step; once anything hung a new ELEMS
+; (a delete, an insert, a sort, a copy made to store) the place is found
+; again by index.  Once the list runs out the loop holds it no more, so it
+; stays ended if the list grows after, as CPython's does.
+;   A plain list only: a subclass is read from its elements as they were
+; when the loop started.  A for statement, iter(), a comprehension, enumerate,
+; zip, map and filter all open their source here; `in` and unpacking read
+; the list whole and do not.
+; A fresh source starts with Q a stand-in pair whose rest is ELEMS, so the
+; first step takes the same one-step path as every other.  Pairs are told
+; apart with same?: eq? compares a pair's first data word, so a copy of the
+; spine made to store is eq? to the old one whenever both begin with the
+; same element.  The step is spelled in helper calls and match rather than
+; let and if, which cost several times the objects a step.
+(def %py-live-open
+  (fn (_ v) (let ((e (%py-list-peek v))) (list (lit %py-live) v 0 (pair () e) e))))
+; The common step, the list unchanged since the last, is two calls: this one
+; and %py-live-give.  The paths into SRC, (%py-live V I Q E0), are spelled
+; out because a helper or a let costs a call and a let a closure besides.
+(def %py-live-pull!
+  (fn (_ src)
+    (match
+      ((null? (first (rest src))) %py-gen-done)
+      (#t
+        (%py-live-give (rest src) (rest (rest src)) (rest (first (first (rest src))))
+          (match
+            ((same? (rest (first (first (rest src)))) (first (rest (rest (rest (rest src))))))
+              (rest (first (rest (rest (rest src))))))
+            (#t
+              (%py-live-find (first (rest src)) (rest (first (first (rest src))))
+                (first (rest (rest src)))))))))))
+; the pair holding item I of ELEMS E, nil past the end, once ELEMS has changed
+(def %py-live-find
+  (fn (_ v e i)
+    (match
+      ((eq? i 0) e)
+      ((int< (%py-list-count v) i) ())
+      (#t (rest (%py-pair-at e (int- i 1)))))))
+(def %py-live-give
+  (fn (_ st r1 e nx)
+    (match
+      ((null? nx) (%seq (%set-first! st ()) %py-gen-done))
+      (#t
+        (%seq (%set-first! r1 (int+ (first r1) 1))
+          (%seq (%set-first! (rest r1) nx)
+            (%seq (%set-first! (rest (rest r1)) e) (first nx))))))))
 (def %py-iter-pull!
   (fn (_ src)
     (python-gc-tick!)
     (match
+      ((same? (first src) (lit %py-live)) (%py-live-pull! src))
       ((%py-gen-is src) (%py-gen-pull src))
       ((%py-it-is src)
         (guard (e (if (%py-exc-match e %py-exc-StopIteration) %py-gen-done (error e)))
@@ -2708,9 +2761,17 @@
 ; comprehension's prints interleave with its source's as in CPython.
 (def %py-comp-each
   (fn (_ src f)
-    (if (if (%py-gen-is src) #f (if (%py-it-is src) #f (not (eq? (first src) (lit %py-cursor)))))
-      (%py-comp-walk (first src) f)
-      (%py-comp-pull src f))))
+    (match
+      ((same? (first src) (lit %py-live)) (%py-comp-live src f))
+      ((if (%py-gen-is src) #f (if (%py-it-is src) #f (not (eq? (first src) (lit %py-cursor)))))
+        (%py-comp-walk (first src) f))
+      (#t (%py-comp-pull src f)))))
+; a list, read as it is at each step
+(def %py-comp-live
+  (fn (self src f)
+    (%py-comp-live-on self src f (%seq (python-gc-tick!) (%py-live-pull! src)))))
+(def %py-comp-live-on
+  (fn (_ go src f v) (match ((same? v %py-gen-done) ()) (#t (%seq (f v) (go src f))))))
 (def %py-comp-walk
   (fn (self l f) (if (null? l) () (%seq (python-gc-tick!) (%seq (f (first l)) (self (rest l) f))))))
 (def %py-comp-pull
@@ -2724,6 +2785,7 @@
 (def %py-iter-next
   (fn (_ src)
     (match
+      ((same? (first src) (lit %py-live)) (%py-live-pull! src))
       ((%py-it-is src) ((%py-it-step src)))
       ((%py-gen-is src)
         (if (eq? (%py-gen-status src) (lit done))
