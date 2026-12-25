@@ -87,3 +87,18 @@ ValueError chr() arg not in range(0x110000)
 False False True False
 TypeError
 ```
+
+### center puts an odd space on the left when the width is odd, as CPython does
+
+```python
+(python-run "for s in (\"\", \"a\", \"ab\", \"abc\"):\n    print([s.center(w) for w in range(0, 8)], [s.center(w, \"*\") for w in (3, 4, 5, 6)])\nprint([b\"ab\".center(w) for w in range(1, 7)], b\"a\".center(4, b\"-\"), bytearray(b\"ab\").center(5), bytearray(b\"x\").center(4, b\".\"), b\"ab\".ljust(4, b\".\"), b\"ab\".rjust(4, bytearray(b\"_\")))\n")
+```
+---
+```output
+['', ' ', '  ', '   ', '    ', '     ', '      ', '       '] ['***', '****', '*****', '******']
+['a', 'a', 'a ', ' a ', ' a  ', '  a  ', '  a   ', '   a   '] ['*a*', '*a**', '**a**', '**a***']
+['ab', 'ab', 'ab', ' ab', ' ab ', '  ab ', '  ab  ', '   ab  '] ['*ab', '*ab*', '**ab*', '**ab**']
+['abc', 'abc', 'abc', 'abc', 'abc ', ' abc ', ' abc  ', '  abc  '] ['abc', 'abc*', '*abc*', '*abc**']
+[b'ab', b'ab', b' ab', b' ab ', b'  ab ', b'  ab  '] b'-a--' bytearray(b'  ab ') bytearray(b'.x..') b'ab..' b'__ab'
+```
+
