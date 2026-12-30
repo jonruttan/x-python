@@ -1029,6 +1029,9 @@
       ((%py-range-is b) (%py-range-has? b a))
       ((if (%py-gen-is b) #t (%py-it-is b)) (%py-in-pull a b))
       ((%py-view-is b) (python-in-walk a (%py-view-elems b)))
+      ; another lang's container: its elements, or its keys.  Asked before
+      ; the refusal below is worded, which names b's type.
+      ((%py-foreign-container? b) (python-in-walk a (%py-foreign-elems b ())))
       (#t (%py-in-pull a (%py-iter-open b (%py-in-refusal b)))))))
 
 (python-sweep!)

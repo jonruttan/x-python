@@ -43,6 +43,12 @@
 (python-sweep!)
 (import x/type/dict)
 (python-sweep!)
+; The container protocols Python's list and dict answer, and through which
+; Python reaches a container of another lang (python/protocols.x).
+(import x/type/class)
+(import x/protocol/sequence)
+(import x/protocol/mapping)
+(python-sweep!)
 (import x/sys/cont)
 (python-sweep!)
 (include-once "./runtime-num.x")
@@ -58,6 +64,8 @@
 (include-once "./runtime-call.x")
 (python-sweep!)
 (include-once "./runtime-py-type.x")
+(python-sweep!)
+(include-once "./protocols.x")
 (python-sweep!)
 (include-once "./indent.x")
 (python-sweep!)
