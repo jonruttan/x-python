@@ -337,7 +337,8 @@
       ((%py-view-is v) (python-length (%py-view-elems v)))
       ((python-str-is v) (pb-len (python-str-cps v)))
       ((python-bytes-is v) (pb-len (python-bytes-list v)))
-      (#t (%py-no-len v)))))
+      ; none of Python's own: another lang's container, by its protocol
+      (#t (%py-foreign-len v)))))
 
 ; NEGATIVE INDICES COUNT FROM THE END, which is Python and not x.  -1 is the
 ; last element, and an index past either end raises IndexError rather than
@@ -404,8 +405,8 @@
       ; Subscripting a tuple and a dict are calls too -- see the list branch.
       ((python-tuple-is v) (v (%py-seq-index i "tuple")))
       ((python-dict? v) (v i))
-      ((not (python-list? v))
-        (Err raise (lit type) "object is not subscriptable" ()))
+      ; none of Python's own: another lang's container, by its protocol
+      ((not (python-list? v)) (%py-foreign-index v i))
       ; SUBSCRIPTING A LIST IS A CALL.  x dispatches `(v i)` through the type's
       ; `call` handler, so negative indices and IndexError are stated once in
       ; python/types.x rather than copied here.
@@ -484,7 +485,7 @@
       ((python-dict? v) (%py-ddel v i))
       ((python-list? v) ((%py-list-attr v "__delitem__") (%py-seq-index i "list")))
       ((python-dq-is v) (python-dq-del! v i))
-      (#t (Err raise (lit type) "object does not support item deletion" ())))))
+      (#t (%py-foreign-delindex v i)))))
 ; the indices a slice selects, as (lo . hi) on a step of 1; a stop before the
 ; start selects nothing, at the start
 (def python-slice-span
@@ -542,8 +543,7 @@
       ((python-mv-is obj) (python-mv-put! obj i v))
       ((python-dq-is obj) (python-dq-put! obj i v))
       ((python-dict? obj) (%py-dset obj i v))
-      ((not (python-list? obj))
-        (Err raise (lit type) "object does not support item assignment" ()))
+      ((not (python-list? obj)) (%py-foreign-setindex obj i v))
       (#t
         (let ((n (%py-list-count obj)) (j (%py-seq-index i "list")))
           (let ((k (if (< j 0) (+ n j) j)))
@@ -724,8 +724,9 @@
       ; wants to talk about join.  Taken as a trailing argument so that the
       ; thirty-odd existing call sites stay exactly as they are -- one
       ; implementation with a door, not a copy per caller.
-      (#t (Err raise (lit type)
-            (if (null? who) (%py-not-iterable v) (first who)) ())))))
+      ; Last, a container of another lang, by its protocol; the refusal is
+      ; for a value nobody answers for.
+      (#t (%py-foreign-elems v who)))))
 
 ; range(stop) / range(start, stop) / range(start, stop, step) is a PY-RANGE
 ; (types.x): its three ints.  The length, an item and membership are
