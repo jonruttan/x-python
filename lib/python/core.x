@@ -109,7 +109,7 @@
 
 (import python/tokens
   %py-int->char mk-tok-number mk-tok-op python-code-at python-hexval
-  python-list->string python-tokenize)
+  python-list->string python-tokenize python-tokenize-input)
 (import python/array
   python-arr-at python-arr-attr python-arr-buffer python-arr-cat python-arr-el python-arr-is
   python-arr-put! python-cls-array python-ieee-2p63 python-ieee-raw

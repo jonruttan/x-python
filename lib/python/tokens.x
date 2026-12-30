@@ -2159,16 +2159,20 @@
                    (%py-lex-one (Str8 append src " ") 0))))
       (%set-first! %py-ln-src was-src)
       (%set-first! %py-ln-count was-count)
-      ; Reading is over and x is driving again, so this is where a parked
-      ; error can finally be raised: an indentation error, or a refusal a read
-      ; handler recorded (%py-lex-refuse!).
-      (match
-        ((not (null? (first %py-ind-error)))
-          (Err raise (lit indent)
-            "unindent does not match any outer indentation level" ()))
-        ((not (null? (first %py-lex-error)))
-          (Err raise (lit syntax) (first %py-lex-error) ()))
-        (#t toks))))))
+      (%py-lex-done toks)))))
+
+; Reading is over and x is driving again, so this is where a parked error can
+; finally be raised: an indentation error, or a refusal a read handler
+; recorded (%py-lex-refuse!).
+(def %py-lex-done
+  (fn (_ toks)
+    (match
+      ((not (null? (first %py-ind-error)))
+        (Err raise (lit indent)
+          "unindent does not match any outer indentation level" ()))
+      ((not (null? (first %py-lex-error)))
+        (Err raise (lit syntax) (first %py-lex-error) ()))
+      (#t toks))))
 
 ; --- PY-OPEN / PY-CLOSE: brackets are READ AS GROUPS -------------------------
 ;
@@ -2295,10 +2299,56 @@
         %image-transients))
 (set! %image-recache-hooks (pair (fn (_) (%py-tok-reset!)) %image-recache-hooks))
 
+; --- a source on the reader's input stack -------------------------------------
+;
+; python-tokenize is handed a text.  python-tokenize-input is handed nothing:
+; the source is the one on top of the session's input stack (x/reader/reader
+; pushes it), and the tokenizer base reads it from the descriptor itself, a
+; token a read, to its end.  No text of the source is held at any point; the
+; tokens are the same ones the text gives.
+;
+; The tokenizer base has an input of its own, so it is lent the session's
+; descriptor for the read and the session's input is left ended, as its own
+; reader leaves one it has read through.
+;
+; LINES ARE NOT KNOWN HERE.  %py-line-of-buf counts in the text of the source,
+; and there is none: a newline and a block carry nil for their line, as they
+; do for a line outside the source.
+(def %py-io-read (prim-ref (lit io) (lit read)))
+(def %py-input-cell (fn (_ b) (first (Base cell b (lit filein)))))
+; the base in use, as Base eval and Base cell take it: the wrapper
+(def %py-active-base
+  (fn (_) (if (null? (first %py-cbase)) %py-base (first %py-cbase))))
+(def %py-lex-input
+  (fn (_ b)
+    ((fn (self acc)
+       (let ((t (Base eval b (lit (%py-next-token)))))
+         (if (same? t %token-eof) (python-reverse acc) (self (pair t acc)))))
+     ())))
+(def python-tokenize-input
+  (fn (_)
+    (let ((b (%py-active-base)) (in (%py-input-cell (%base)))
+          (was-src (first %py-ln-src)) (was-count (first %py-ln-count)))
+      (let ((own (%py-input-cell b)))
+        (let ((was (%cell-int own)))
+          (%py-ind-reset!)
+          (%set-first! %py-lex-error ())
+          (%set-first! %py-number-end -1)
+          (%set-first! %py-ln-src (list ""))
+          (%set-first! %py-ln-count (pair 0 0))
+          (%set-cell-int! own (%cell-int in))
+          (Base bind b (lit %py-next-token) %py-io-read)
+          (let ((toks (%py-lex-input b)))
+            (%set-cell-int! in (%cell-int own))
+            (%set-cell-int! own was)
+            (%set-first! %py-ln-src was-src)
+            (%set-first! %py-ln-count was-count)
+            (%py-lex-done toks)))))))
+
 (provide python/tokens
   %py-base %py-int->char %py-jit %py-jit-compile! %py-jit-number-labels
   %py-jit-threshold %py-number-label! %py-read-number-label
   %py-unescape-bytes %py-unescape-cps mk-tok-block mk-tok-bytes
   mk-tok-fstring mk-tok-group mk-tok-kw mk-tok-name mk-tok-newline
   mk-tok-number mk-tok-op mk-tok-string python-code-at python-hexval python-keywords
-  python-list->string python-tokenize)
+  python-list->string python-tokenize python-tokenize-input)
