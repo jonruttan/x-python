@@ -146,8 +146,11 @@
                 ()))
             ()))
         (self (rest forms))))))
-(def %py-repl-eval
-  (fn (_ src)
+; FORMS evaluated in the prompt's environment, the names they bind
+; remembered and published: the value of the last, or nil when it is a
+; statement.
+(def %py-eval-forms
+  (fn (_ forms)
     (def go
       (fn (self forms last)
         (if (null? forms)
@@ -155,11 +158,23 @@
           (let ((v (eval (first forms) %py-prompt-env)))
             (self (rest forms)
               (if (%py-stmt-form? (first forms)) () v))))))
-    (def forms (python-parse src))
     (%py-repl-names! forms)
     (let ((v (go forms ())))
       (%py-publish-prompt-names! forms)
+      v)))
+(def %py-repl-eval
+  (fn (_ src)
+    (let ((v (%py-eval-forms (python-parse src))))
       (unless (null? v) (%seq (%py-write v) (newline))))))
+
+; The seam %repl-eval-input (x/repl/lang): the source on the reader's input
+; stack, read to its end and run in the prompt's environment, so what it binds
+; is there for the next source and for the prompt.  It answers the value of
+; the last expression as it is, the object and not its text: a list one
+; source builds is the list another lang is handed.  Nothing is printed; a
+; statement's value is nil, which is None.
+(def %py-eval-input
+  (fn (_) (%py-eval-forms (python-parse-input))))
 
 ; Remembered for Tab: a name a line binds at its top level, a (set! SYM V) --
 ; which a def is too (python/parse.x, %py-stmt-binds) -- or a (def SYM V),
@@ -432,7 +447,8 @@
             (pair (lit %repl-paint) python-paint)
             (pair (lit %repl-marks) python-marks)
             (pair (lit %repl-complete) python-complete)
-            (pair (lit %repl-eval-line) %py-eval-line)))))
+            (pair (lit %repl-eval-line) %py-eval-line)
+            (pair (lit %repl-eval-input) %py-eval-input)))))
 
 ; Register, and make it the session's lang.
 (def python-repl-install!

@@ -5189,14 +5189,14 @@
 (def %py-parse-gap!
   (fn (_) (if (first %py-parse-big) (python-gc-now!) ())))
 
-(def python-parse
-  (fn (_ src)
-    ; PER-RUN STATE, RESET HERE.  The lexical cells are saved and restored around
-    ; each body, but a parse that RAISES -- a bad class body, a syntax error --
-    ; skips its restore and leaves the cell set for whatever parses next in the
-    ; same process.  Measured: a spec asserting `super() outside a class`
-    ; reported `outside a method`, because an earlier case in the file had died
-    ; inside a class body and left the class behind.
+; PER-RUN STATE, RESET HERE.  The lexical cells are saved and restored around
+; each body, but a parse that RAISES -- a bad class body, a syntax error --
+; skips its restore and leaves the cell set for whatever parses next in the
+; same process.  Measured: a spec asserting `super() outside a class`
+; reported `outside a method`, because an earlier case in the file had died
+; inside a class body and left the class behind.
+(def %py-parse-reset!
+  (fn (_)
     (%set-first! %py-current-class ())
     (%set-first! %py-current-self ())
     (%set-first! %py-cur-line 1)
@@ -5206,13 +5206,34 @@
     (%set-first! %py-escapes 0)
     (%set-first! %py-echo-on (first %py-echo-next))
     (%set-first! %py-echo-next #f)
+    ()))
+
+(def python-parse
+  (fn (_ src)
+    (%py-parse-reset!)
     (if (%py-first-line-indented? src 0 (python-byte-len src))
       (Err raise (lit indent) "unexpected indent" ())
       ())
-    (%set-first! %py-parse-big (python-fx< 16384 (python-byte-len src)))
+    (%py-parse-toks (python-fx< 16384 (python-byte-len src))
+      (fn (_) (python-lex src)))))
+
+; The source on the reader's input stack, parsed as python-parse parses a
+; text: the tokenizer reads it from the stack (python-tokenize-input), so no
+; text of it is held.  Its size is not known ahead of the read, so it is
+; parsed as a small source is, with no collects between the walks.
+(def python-parse-input
+  (fn (_)
+    (%py-parse-reset!)
+    (%py-parse-toks #f (fn (_) (python-tokenize-input)))))
+
+; The forms of the tokens LEX answers.  BIG says the source is a large one,
+; which collects before the read and between the walks (%py-parse-gap!).
+(def %py-parse-toks
+  (fn (_ big lex)
+    (%set-first! %py-parse-big big)
     (%py-parse-gap!)
     (%set-first! %py-ann-cls #f)
-    (def %toks (%py-annotations (python-lex src) #f))
+    (def %toks (%py-annotations (lex) #f))
     (%py-parse-gap!)
     ; Brackets first: an unclosed group makes every walk below read a layout
     ; the source never had, so the structural error goes ahead of them.

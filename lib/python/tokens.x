@@ -74,6 +74,13 @@
                (Base make-type b (first (first l)) (rest (first l))))))
        (first %py-tok-types))
       b)))
+; The head of a base's type list as it was made: every type behind it is
+; Python's or was the base's from the start (%py-quiet-strays!).
+(def %py-own-heads (pair () ()))
+(def %py-types-of (fn (_ b) (first (Base cell b (lit type-alist)))))
+(def %py-own-head!
+  (fn (_ b)
+    (%set-first! %py-own-heads (pair (pair b (%py-types-of b)) (first %py-own-heads)))))
 (def %py-base ())
 
 ; The platform owns the tokenizer intrinsics (lib/x/reader/intrinsics.x); these
@@ -1926,6 +1933,7 @@
     (reg "PY-OPEN" e-open %py-t-open)
     (reg "PY-BAD" e-bad %py-t-bad)
     (%set-first! %py-cbase b)
+    (%py-own-head! b)
     (%set-first! %py-active-raw (Base raw-of b))))
 
 (def %py-jit-tick!
@@ -2159,16 +2167,20 @@
                    (%py-lex-one (Str8 append src " ") 0))))
       (%set-first! %py-ln-src was-src)
       (%set-first! %py-ln-count was-count)
-      ; Reading is over and x is driving again, so this is where a parked
-      ; error can finally be raised: an indentation error, or a refusal a read
-      ; handler recorded (%py-lex-refuse!).
-      (match
-        ((not (null? (first %py-ind-error)))
-          (Err raise (lit indent)
-            "unindent does not match any outer indentation level" ()))
-        ((not (null? (first %py-lex-error)))
-          (Err raise (lit syntax) (first %py-lex-error) ()))
-        (#t toks))))))
+      (%py-lex-done toks)))))
+
+; Reading is over and x is driving again, so this is where a parked error can
+; finally be raised: an indentation error, or a refusal a read handler
+; recorded (%py-lex-refuse!).
+(def %py-lex-done
+  (fn (_ toks)
+    (match
+      ((not (null? (first %py-ind-error)))
+        (Err raise (lit indent)
+          "unindent does not match any outer indentation level" ()))
+      ((not (null? (first %py-lex-error)))
+        (Err raise (lit syntax) (first %py-lex-error) ()))
+      (#t toks))))
 
 ; --- PY-OPEN / PY-CLOSE: brackets are READ AS GROUPS -------------------------
 ;
@@ -2277,7 +2289,9 @@
 ; runs this same reset once the loader is done.
 (def %py-tok-reset!
   (fn (_)
+    (%set-first! %py-own-heads ())
     (set! %py-base (%py-tok-base-make))
+    (%py-own-head! %py-base)
     (%set-first! %py-active-raw (Base raw-of %py-base))
     (%set-first! %py-cbase ())
     (%set-first! %py-jit-states ())
@@ -2290,10 +2304,90 @@
           (set! %py-base ())
           (%set-first! %py-active-raw ())
           (%set-first! %py-cbase ())
+          (%set-first! %py-own-heads ())
           (%set-first! %py-jit-states ())
           (%set-first! %py-kw-leaf ()))
         %image-transients))
 (set! %image-recache-hooks (pair (fn (_) (%py-tok-reset!)) %image-recache-hooks))
+
+; --- a source on the reader's input stack -------------------------------------
+;
+; python-tokenize is handed a text.  python-tokenize-input is handed nothing:
+; the source is the one on top of the session's input stack (x/reader/reader
+; pushes it), and the tokenizer base reads it from the descriptor itself, a
+; token a read, to its end.  No text of the source is held at any point; the
+; tokens are the same ones the text gives.
+;
+; The tokenizer base has an input of its own, so it is lent the session's
+; descriptor for the read and the session's input is left ended, as its own
+; reader leaves one it has read through.
+;
+; LINES ARE NOT KNOWN HERE.  %py-line-of-buf counts in the text of the source,
+; and there is none: a newline and a block carry nil for their line, as they
+; do for a line outside the source.
+(def %py-input-cell (fn (_ b) (first (Base cell b (lit filein)))))
+; the base in use, as Base eval and Base cell take it: the wrapper
+(def %py-active-base
+  (fn (_) (if (null? (first %py-cbase)) %py-base (first %py-cbase))))
+; THE BASE GROWS TYPES OF THE ENGINE'S OWN.  A handler that makes a value of a
+; built-in type on the tokenizer base -- a number's label is an int -- has the
+; engine register that type there, its reader's analyser with it (measured: 24
+; types before a number is read, 26 after).  Such an analyser knows no
+; delimiter on this base, so it reads every later token to the end of the
+; input and wins nothing.  A text ends where its buffer does, and the cost is
+; the scan.  A descriptor has no such end: the whole of the source is pulled
+; into the reader's buffer behind the first number, and the engine appends to
+; that buffer unchecked, so a source longer than it wrote past its end.
+;
+; So the types that are not Python's are silenced before each token is read:
+; the type list grows at its head, the head each base had when it was made is
+; kept (%py-own-head!), and every type ahead of it has its analysers taken off.
+(def %py-own-head
+  (fn (_ b)
+    ((fn (self l)
+       (if (null? l) ()
+         (if (same? (first (first l)) b) (rest (first l)) (self (rest l)))))
+     (first %py-own-heads))))
+(def %py-quiet-strays!
+  (fn (_ b cell-of)
+    (let ((own (%py-own-head b)))
+      ((fn (self l)
+         (if (if (null? l) #t (same? l own)) ()
+           ; the cell holds a stack whose top the engine reads: an empty
+           ; top is a type with no analyser, which it passes over
+           (let ((cell (cell-of (rest (first l)))))
+             (%seq (%set-first! cell (pair () (rest (first cell))))
+               (self (rest l))))))
+       (%py-types-of b)))))
+(def %py-lex-input
+  (fn (_ b form cell-of)
+    ((fn (self acc seen)
+       (let ((head (%py-types-of b)))
+         (if (same? head seen) () (%py-quiet-strays! b cell-of))
+         (let ((t (Base eval b form)))
+           (if (same? t %token-eof) (python-reverse acc) (self (pair t acc) head)))))
+     () ())))
+(def python-tokenize-input
+  (fn (_)
+    (let ((b (%py-active-base)) (in (%py-input-cell (%base)))
+          (was-src (first %py-ln-src)) (was-count (first %py-ln-count)))
+      (let ((own (%py-input-cell b)))
+        (let ((was (%cell-int own)))
+          (%py-ind-reset!)
+          (%set-first! %py-lex-error ())
+          (%set-first! %py-number-end -1)
+          (%set-first! %py-ln-src (list ""))
+          (%set-first! %py-ln-count (pair 0 0))
+          (%set-cell-int! own (%cell-int in))
+          ; what a source before this one left unread is not this one's
+          ((prim-ref (lit buf) (lit reset)) (first (Base cell b (lit buffer))))
+          (let ((toks (%py-lex-input b (list (prim-ref (lit io) (lit read)))
+                        (prim-ref (lit type) (lit analyse-cell)))))
+            (%set-cell-int! in (%cell-int own))
+            (%set-cell-int! own was)
+            (%set-first! %py-ln-src was-src)
+            (%set-first! %py-ln-count was-count)
+            (%py-lex-done toks)))))))
 
 (provide python/tokens
   %py-base %py-int->char %py-jit %py-jit-compile! %py-jit-number-labels
@@ -2301,4 +2395,4 @@
   %py-unescape-bytes %py-unescape-cps mk-tok-block mk-tok-bytes
   mk-tok-fstring mk-tok-group mk-tok-kw mk-tok-name mk-tok-newline
   mk-tok-number mk-tok-op mk-tok-string python-code-at python-hexval python-keywords
-  python-list->string python-tokenize)
+  python-list->string python-tokenize python-tokenize-input)
