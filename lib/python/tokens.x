@@ -2282,6 +2282,50 @@
       ((= c 92) "unexpected character after line continuation character")
       (#t "invalid syntax"))))
 
+; THE READER'S CLOSING FENCE.  A block of a larger source ends at a mark, and
+; the session's reader is told so by a token handler (Reader with-fence).
+; This base never meets that handler, so it has a type of its own for the
+; mark the reader publishes (Reader fence): where a token would begin with
+; the mark, the read answers the end marker and latches this base's input,
+; as the engine does at a descriptor's end, so every read after it answers
+; the end marker too.  With no mark (first %py-fence) is nil and the analyser
+; takes nothing.
+(def %py-fence (pair () ()))        ; the mark, or nil
+(def %py-fence-hit (pair () ()))    ; the cell the fence latched, or nil
+(def %py-fence-flip!
+  (fn (_ cell) (%set-cell-int! cell (int- (int- 0 (%cell-int cell)) 1))))
+(def %py-fence-state
+  (fn (self i)
+    (fn (_ buffer score chr)
+      (if (int= chr (str-byte-ref (first %py-fence) i))
+        (if (int= (int+ i 1) (%str-length (first %py-fence)))
+          (%score-set score 1 buffer)
+          (self (int+ i 1)))
+        ()))))
+(def %py-t-fence
+  (list
+    (pair (lit analyse)
+      (fn (_ buffer score chr)
+        (if (null? (first %py-fence)) ()
+          (if (int= chr (str-byte-ref (first %py-fence) 0))
+            (if (int= 1 (%str-length (first %py-fence)))
+              (%score-set score 1 buffer)
+              (%py-fence-state 1))
+            ()))))
+    (pair (lit read)
+      (fn (_ . args)
+        (let ((cell (first (Base cell (if (null? (first %py-cbase)) %py-base (first %py-cbase))
+                                  (lit filein)))))
+          (%seq (%set-first! %py-fence-hit cell)
+            (%seq (%py-fence-flip! cell) %token-eof)))))))
+(%py-tok-type! "PY-FENCE" %py-t-fence)
+; The mark the session's reader is under, or nil: a platform whose Reader
+; publishes none has no fence to end at.
+(def %py-reader-fence
+  (fn (_)
+    (import x/reader/reader)
+    (guard (e ()) (Reader fence))))
+
 ; --- the base itself: made here, and remade after an image load -------------
 ; One door.  The image writer runs the transient thunk in the child (the
 ; base, the raw it reads through, and any compiled second base go to nil --
@@ -2381,8 +2425,16 @@
           (%set-cell-int! own (%cell-int in))
           ; what a source before this one left unread is not this one's
           ((prim-ref (lit buf) (lit reset)) (first (Base cell b (lit buffer))))
+          (%set-first! %py-fence (%py-reader-fence))
+          (%set-first! %py-fence-hit ())
           (let ((toks (%py-lex-input b (list (prim-ref (lit io) (lit read)))
                         (prim-ref (lit type) (lit analyse-cell)))))
+            ; a fence ends this source and not the session's input: the
+            ; latch comes off before the session takes the cell's word back
+            (if (null? (first %py-fence-hit)) ()
+              (%py-fence-flip! (first %py-fence-hit)))
+            (%set-first! %py-fence ())
+            (%set-first! %py-fence-hit ())
             (%set-cell-int! in (%cell-int own))
             (%set-cell-int! own was)
             (%set-first! %py-ln-src was-src)
