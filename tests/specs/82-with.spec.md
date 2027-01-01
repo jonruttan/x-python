@@ -14,19 +14,15 @@ exit None None
 
 ### what exit is told about an exception
 
-DIVERGENCE, in the third argument.  Python hands __exit__ the exception's
-class, the instance, and a TRACEBACK object; this runtime has no traceback
-objects at all, so the third argument is None and `c is None` answers True
-where CPython answers False.  The first two -- which is what a context manager
-actually reads -- are the same.
-
+Python hands __exit__ the exception's class, the instance, and its traceback,
+which is why `c is None` answers False.
 
 ```python
 (python-run "class C:\n    def __enter__(self):\n        return self\n    def __exit__(self, a, b, c):\n        print(\"exit\", repr(a), repr(b), c is None)\ntry:\n    with C():\n        raise ValueError(\"v\")\nexcept ValueError:\n    print(\"propagated\")")
 ```
 ---
 ```output
-exit <class 'ValueError'> ValueError('v') True
+exit <class 'ValueError'> ValueError('v') False
 propagated
 ```
 
@@ -87,4 +83,32 @@ TypeError
 ```output
 exit KeyError
 after
+```
+
+### what exit is told, and what it leaves alone
+
+```python
+(python-run "import sys, traceback\nclass C:\n    def __init__(self, exc=None): self.exc = exc\n    def __enter__(self): return self\n    def __exit__(self, typ, e, tb):\n        print('exit', typ, repr(e), tb is None, e is not None and tb is e.__traceback__, repr(sys.exception()))\n        try: {}['quiet']\n        except KeyError: pass\n        if self.exc: raise self.exc\ndef t(name, f):\n    try:\n        print(name, f())\n    except BaseException as e:\n        print(name, type(e).__name__, e, '|', repr(e.__context__))\ndef w(exc=None):\n    with C(exc): raise ValueError('v')\nt('with', w)\nt('with2', lambda: w(OSError('o')))\ndef ok():\n    with C(): return 'fine'\nt('ok', ok)\ndef zero():\n    with C(): 1 / 0\nt('zero', zero)\ndef report_lines():\n    for l in traceback.format_exc().split('\\n'):\n        if l.startswith('  File'): print('  ' + l.split(', ', 1)[1])\n        elif l and l[0] != ' ': print(l)\ndef deep():\n    raise ValueError('deep')\ndef body():\n    with C():\n        deep()\n    print('not here')\ntry: body()\nexcept ValueError: report_lines()\nclass E:\n    def __enter__(self): print('entered')\nclass X:\n    def __exit__(self, *a): pass\ndef use(o):\n    with o: pass\nt('int', lambda: use(3)); t('E', lambda: use(E())); t('X', lambda: use(X()))\ndef ause(o):\n    async def f():\n        async with o: pass\n    return f().send(None)\nt('aint', lambda: ause(3)); t('aE', lambda: ause(E()))\n")
+```
+---
+```output
+exit <class 'ValueError'> ValueError('v') False True ValueError('v')
+with ValueError v | None
+exit <class 'ValueError'> ValueError('v') False True ValueError('v')
+with2 OSError o | ValueError('v')
+exit None None True False None
+ok fine
+exit <class 'ZeroDivisionError'> ZeroDivisionError('division by zero') False True ZeroDivisionError('division by zero')
+zero ZeroDivisionError division by zero | None
+exit <class 'ValueError'> ValueError('deep') False True ValueError('deep')
+Traceback (most recent call last):
+  line 35, in <module>
+  line 33, in body
+  line 30, in deep
+ValueError: deep
+int TypeError 'int' object does not support the context manager protocol (missed __exit__ method) | None
+E TypeError 'E' object does not support the context manager protocol (missed __exit__ method) | None
+X TypeError 'X' object does not support the context manager protocol (missed __enter__ method) | None
+aint TypeError 'int' object does not support the asynchronous context manager protocol (missed __aexit__ method) | None
+aE TypeError 'E' object does not support the asynchronous context manager protocol (missed __aexit__ method) | None
 ```

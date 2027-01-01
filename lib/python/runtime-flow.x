@@ -285,7 +285,8 @@
   (fn (_ m name v)
     (if (if (%py-mod-builtins? m) (null? (rest (%py-mod-env m))) #f)
       (%py-builtins-fixed!)
-      (%seq (%py-env-def! (%py-mod-env m) (%py-name->sym name) v) ()))))
+      (%seq (if (Str8 =? name "stdout") (%set-first! %py-stdout-set #t) ())
+        (%seq (%py-env-def! (%py-mod-env m) (%py-name->sym name) v) ())))))
 (def %py-mod-del!
   (fn (_ m name)
     (match
@@ -643,18 +644,23 @@
   (fn (_ m name)
     (match
       ((python-io-is m) (%py-getattr m name))
-      ((not (python-obj-is m)) (%py-ctx-error m))
+      ((not (python-obj-is m)) (%py-ctx-error m name))
       (#t
         (let ((f (python-dunder m name)))
-          (if (null? f) (%py-ctx-error m) f))))))
+          (if (null? f) (%py-ctx-error m name) f))))))
 
 (def %py-ctx-error
-  (fn (_ m)
+  (fn (_ m name)
     (Err raise (lit type)
       (Str8 append (Str8 append "'" (%py-type-name m))
-        "' object does not support the context manager protocol") ())))
+        (Str8 append "' object does not support the "
+          (Str8 append (if (Str8 starts? "__a" name) "asynchronous " "")
+            (Str8 append "context manager protocol (missed "
+              (Str8 append name " method)"))))) ())))
 
-(def %py-enter (fn (_ m) ((%py-ctx-method m "__enter__"))))
+; Both methods are found before the first is called, the exit one first
+(def %py-enter
+  (fn (_ m) (%seq (%py-exit-fn m) ((%py-ctx-method m "__enter__")))))
 
 (def %py-exit-fn (fn (_ m) (%py-ctx-method m "__exit__")))
 
@@ -673,17 +679,19 @@
 ; the yields talk to, so a helper can delegate on the body's behalf.
 
 (def %py-aenter
-  (fn (_ g m) (%py-yield-from g ((%py-ctx-method m "__aenter__")))))
+  (fn (_ g m)
+    (%seq (%py-ctx-method m "__aexit__")
+      (%py-yield-from g ((%py-ctx-method m "__aenter__"))))))
 
 (def %py-awith-normal
   (fn (_ g m) (%seq (%py-yield-from g ((%py-ctx-method m "__aexit__") () () ())) ())))
 
 (def %py-awith-exc
-  (fn (_ g m e)
-    (let ((r (%py-yield-from g
-               ((%py-ctx-method m "__aexit__")
-                 (%py-exc-class-of e) (%py-exc-instance-of e) ()))))
-      (if (%py-truthy r) () (error e)))))
+  (fn (_ g m e name file)
+    (%py-passing e name file
+      (fn (_)
+        (%py-truthy
+          (%py-yield-from g (%py-exit-with (%py-ctx-method m "__aexit__") e)))))))
 
 ; `async for` asks __aiter__ for the iterator and awaits each __anext__ until
 ; it raises StopAsyncIteration.
@@ -701,12 +709,16 @@
         (Err raise (lit type) "async for requires an object with __anext__" ())
         (f)))))
 
-; the body raised: __exit__(type, value, None), and a truthy answer swallows it
+; the body raised: __exit__(type, value, traceback), and a truthy answer
+; swallows it
 (def %py-with-exc
-  (fn (_ m e)
-    (let ((r ((%py-exit-fn m)
-               (%py-exc-class-of e) (%py-exc-instance-of e) ())))
-      (if (%py-truthy r) () (error e)))))
+  (fn (_ m e name file)
+    (%py-passing e name file
+      (fn (_) (%py-truthy (%py-exit-with (%py-exit-fn m) e))))))
+(def %py-exit-with
+  (fn (_ exit e)
+    (let ((inst (%py-exc-instance-now e)))
+      (exit (python-obj-class inst) inst (%py-tb-of inst)))))
 
 ; the exception as Python hands it to __exit__ and to `except ... as NAME`: an
 ; instance, whether it was raised from Python source (already one) or by this
@@ -1179,17 +1191,78 @@
 ; ENTRIES INSTANCE-CELL) while an except clause's handler runs, and what it
 ; was before once the handler is left -- by its end, by a raise, or by a
 ; return, break or continue, which reach the wind stack (runtime-seq.x).
+;
+; WHAT WAS BEING HANDLED WHEN AN EXCEPTION WAS RAISED is its __context__.  A raise
+; statement stores it on the instance (%py-context!).  One this runtime raised
+; has nowhere to keep it until a handler makes it an instance, or was made by a
+; builtin that knows of no handler; that one is either caught inside the handler
+; it was raised in, so the exception handled then is its context, or is noted
+; on its way out (%py-exc-left: the exception, and the entry it left).  The
+; fourth field of an entry is the entry its own exception came out of.
 (def %py-exc-now (pair () ()))
+(def %py-exc-left (pair () ()))
 (def %py-handling
   (fn (_ e name file chain)
-    (let ((tb (%py-tb-entries e name file)) (saved (first %py-exc-now)))
-      (%seq (if (python-obj-is e) (%py-tb-attach! e tb) ())
-        (%seq (%set-first! %py-exc-now (list e tb (pair () ())))
-          (let ((w (%py-wind-push! (fn (_) (%set-first! %py-exc-now saved)))))
-            (let ((r (guard (x (%seq (%py-wind-drop! w)
-                                 (%seq (%set-first! %py-exc-now saved) (error x))))
-                       (chain))))
-              (%seq (%py-wind-drop! w) (%seq (%set-first! %py-exc-now saved) r)))))))))
+    (let ((tb (%py-tb-entries e name file)) (saved (first %py-exc-now))
+          (left (first %py-exc-left)))
+      (let ((from (if (if (null? left) #f (same? (first left) e)) (rest left) saved)))
+        (let ((now (list e tb (pair () ()) from)))
+          (%seq (if (python-obj-is e) (%seq (%py-tb-attach! e tb) (%py-context-late! e from)) ())
+            (%seq (%set-first! %py-exc-now now)
+              (let ((w (%py-wind-push! (fn (_) (%set-first! %py-exc-now saved)))))
+                (let ((r (guard (x (%seq (%py-wind-drop! w)
+                                     (%seq (%set-first! %py-exc-now saved)
+                                       (%seq (%py-exc-leaves! x e now) (error x)))))
+                           (chain))))
+                  (%seq (%py-wind-drop! w) (%seq (%set-first! %py-exc-now saved) r)))))))))))
+(def %py-exc-leaves!
+  (fn (_ x e now)
+    (let ((left (first %py-exc-left)))
+      (if (if (same? x e) #t (if (null? left) #f (same? (first left) x)))
+        ()
+        (%set-first! %py-exc-left (pair x now))))))
+
+; A finally body or an __exit__ runs TH while E passes through it, as the
+; exception being handled; then E is raised on, unless TH answered true.  What TH
+; raised and caught itself leaves no mark on E's traceback.
+(def %py-passing
+  (fn (_ e name file th)
+    (let ((notes (first %py-tb-pending)) (ln (first %py-ln)))
+      (%py-handling e name file
+        (fn (_)
+          (if (th) ()
+            (%seq (%set-first! %py-tb-pending notes)
+              (%seq (%set-first! %py-ln ln) (error e)))))))))
+
+; INST is being raised: its context is what is being handled, unless that is
+; itself.  A chain of contexts that already holds INST is cut there, so that it
+; never comes round again.
+(def %py-context!
+  (fn (_ inst) (%seq (%py-context-of! inst (python-exception-now)) inst)))
+(def %py-context-of!
+  (fn (_ inst old)
+    (if (if (null? old) #t (same? old inst)) ()
+      (%seq (%py-context-cut! old inst) (%py-context-store! inst old)))))
+(def %py-context-cut!
+  (fn (self e inst)
+    (let ((c (%py-context-at e)))
+      (match
+        ((not (python-obj-is c)) ())
+        ((same? c inst) (%py-context-store! e ()))
+        (#t (self c inst))))))
+(def %py-context-at
+  (fn (_ e)
+    (let ((row (python-alist-find "__context__" (python-obj-attrs e))))
+      (if (null? row) () (rest row)))))
+(def %py-context-store!
+  (fn (_ e c) (python-obj-set-attrs! e (%py-attr-put (python-obj-attrs e) "__context__" c))))
+; the context of an exception no raise statement raised, from the entry FROM
+(def %py-context-late!
+  (fn (_ inst from)
+    (if (if (null? from) #t
+          (not (null? (python-alist-find "__context__" (python-obj-attrs inst)))))
+      ()
+      (%py-context-of! inst (%py-exc-entry-inst from)))))
 
 ; The traceback objects: a tb_next chain, outermost first, each with its
 ; frame, whose f_code names the function and the file.
@@ -1223,16 +1296,23 @@
     (let ((now (first %py-exc-now)))
       (if (if (null? now) #t (not (eq? (first now) e)))
         (%py-exc-instance-of e)
-        (let ((cell (List ref 2 now)))
-          (if (null? (first cell))
-            (let ((inst (%py-exc-instance-of e)))
-              (%seq (if (python-obj-is e) () (%py-tb-attach! inst (List ref 1 now)))
-                (%seq (%set-first! cell inst) inst)))
-            (first cell)))))))
+        (%py-exc-entry-inst now)))))
+(def %py-exc-entry-inst
+  (fn (_ now)
+    (let ((cell (List ref 2 now)) (e (first now)))
+      (if (null? (first cell))
+        (let ((inst (%py-exc-instance-of e)))
+          (%seq (%set-first! cell inst)
+            (%seq
+              (if (python-obj-is e) ()
+                (%seq (%py-tb-attach! inst (List ref 1 now))
+                  (%py-context-late! inst (List ref 3 now))))
+              inst)))
+        (first cell)))))
 (def python-exception-now
   (fn (_)
     (let ((now (first %py-exc-now)))
-      (if (null? now) () (%py-exc-instance-now (first now))))))
+      (if (null? now) () (%py-exc-entry-inst now)))))
 (def python-exc-info
   (fn (_)
     (let ((e (python-exception-now)))
@@ -1337,20 +1417,32 @@
           (if (= (Str8 length msg) 0)
             (Str8 append name "\n")
             (Str8 append name (Str8 append ": " (Str8 append msg "\n")))))))))
-; The lines of one exception's report, its cause's first when CHAIN.
+; The lines of one exception's report; when CHAIN, after those of its cause, or
+; of its context when it has none and `from None` did not hide it.
 (def %py-tb-lines
   (fn (self e ents limit chain)
     (let ((own (let ((cut (%py-tb-cut ents (%py-tb-limit limit))))
                  (pair
                    (if (null? cut) () "Traceback (most recent call last):\n")
                    (List map %py-tb-entry-text cut))))
-          (cause (if chain (guard (_ ()) (%py-getattr e "__cause__")) ())))
+          (cause (if chain (%py-getattr e "__cause__") ()))
+          (context
+            (if (if chain (not (%py-truthy (%py-getattr e "__suppress_context__"))) #f)
+              (%py-getattr e "__context__") ())))
       (let ((mine (%py-append (if (null? (first own)) () (list (first own)))
                     (%py-append (rest own) (list (%py-exc-only-text e))))))
-        (if (if (null? cause) #t (not (python-obj-is cause))) mine
-          (%py-append (self cause (%py-tb-walk (%py-tb-of cause)) limit chain)
-            (pair "\nThe above exception was the direct cause of the following exception:\n\n"
-              mine)))))))
+        (def after
+          (fn (_ other why)
+            (%py-append (self other (%py-tb-walk (%py-tb-of other)) limit chain)
+              (pair why mine))))
+        (match
+          ((python-obj-is cause)
+            (after cause
+              "\nThe above exception was the direct cause of the following exception:\n\n"))
+          ((python-obj-is context)
+            (after context
+              "\nDuring handling of the above exception, another exception occurred:\n\n"))
+          (#t mine))))))
 ; format_exception(exc, /, value, tb, limit=None, chain=True): with VALUE
 ; given, it is the exception and TB its traceback (the three-argument form);
 ; without, EXC is the exception and its own __traceback__ the traceback.
@@ -2269,23 +2361,26 @@
     (if (%py-thrown-is? e %py-exc-BaseException)
       (%py-exc-instance e ())
       (Err raise (lit type) "exceptions must derive from BaseException" ()))))
-(def %py-raise-any (fn (_ e) (error (%py-exc-value e))))
+(def %py-raise-any (fn (_ e) (error (%py-context! (%py-exc-value e)))))
 ; A value thrown into a generator is made an exception only where it is
 ; raised in a frame: a delegating yield from hands a duck iterator the
 ; class itself, as Python does.  A class whose __new__ answers no
 ; exception is refused here in throw()'s own words.
 (def %py-raise-thrown
   (fn (_ e)
-    (error (if (%py-class-is e)
-             (if (%py-thrown-is? e %py-exc-BaseException) (%py-exc-instance-by e () #t) (%py-exc-value e))
-             (%py-exc-value e)))))
+    (error
+      (%py-context!
+        (if (%py-class-is e)
+          (if (%py-thrown-is? e %py-exc-BaseException) (%py-exc-instance-by e () #t) (%py-exc-value e))
+          (%py-exc-value e))))))
 ; `raise X from Y` records the cause on the instance: None, or an exception
 ; class or instance; anything else is Python's TypeError
 (def %py-raise-from
   (fn (_ e c)
     (let ((inst (%py-exc-value e)))
       (%py-setattr inst "__cause__" (%py-cause-value c))
-      (error inst))))
+      (%py-setattr inst "__suppress_context__" #t)
+      (error (%py-context! inst)))))
 (def %py-cause-value
   (fn (_ c)
     (match
@@ -2331,12 +2426,24 @@
         (%py-raise-thrown (first (rest msg)))
         (first (rest msg))))))
 
+; A StopIteration raised in the body would read as the generator's own end, so
+; it leaves as the cause of a RuntimeError.
+(def %py-gen-raised
+  (fn (_ e)
+    (if (%py-exc-match e %py-exc-StopIteration)
+      (let ((stop (%py-exc-instance-of e))
+            (inst (python-instantiate %py-exc-RuntimeError
+                    (list (python-str-of-x "generator raised StopIteration")))))
+        (%seq (%py-setattr inst "__cause__" stop)
+          (%seq (%py-setattr inst "__suppress_context__" #t)
+            (%seq (%py-context-store! inst stop) inst))))
+      e)))
 ; First entry: run the body to its end under the forwarding guard.
 (def %py-gen-run
   (fn (_ g)
     (guard (e
              (%py-gen-set-status! g (lit done))
-             ((%py-gen-ck g) (list (lit raise) e)))
+             ((%py-gen-ck g) (list (lit raise) (%py-gen-raised e))))
       (let ((rv ((%py-gen-body g) g)))
         (%py-gen-set-status! g (lit done))
         ((%py-gen-ck g) (list (lit return) rv))))))

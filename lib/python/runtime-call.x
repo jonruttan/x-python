@@ -42,12 +42,16 @@
   ; A METHOD'S SIGNATURE WITHOUT ITS self, for a call through the class.  The
   ; **name travels with it: dropping the field here is how `C(1, k=2)` came
   ; back saying __init__ got an unexpected keyword argument it had declared.
+  ; One that names no self, `def m(*args)`, has it as the first of its *args,
+  ; and its signature has nothing to drop.
   (fn (_ sig)
-    (list (first sig) (rest (List ref 1 sig)) (- (List ref 2 sig) 1)
-      (List ref 3 sig)
-      (if (> (python-length sig) 4) (List ref 4 sig) ())
-      (if (> (python-length sig) 5) (List ref 5 sig) ())
-      (if (> (python-length sig) 6) (List ref 6 sig) ()))))
+    (if (null? (List ref 1 sig))
+      sig
+      (list (first sig) (rest (List ref 1 sig)) (- (List ref 2 sig) 1)
+        (List ref 3 sig)
+        (if (> (python-length sig) 4) (List ref 4 sig) ())
+        (if (> (python-length sig) 5) (List ref 5 sig) ())
+        (if (> (python-length sig) 6) (List ref 6 sig) ())))))
 (def python-drop
   (fn (self l k) (if (= k 0) l (if (null? l) () (self (rest l) (python-fx- k 1))))))
 (def python-list-cat
@@ -874,17 +878,22 @@
       ((not (%py-class-is c))
         (Err raise (lit type) "issubclass() arg 1 must be a class" ()))
       ((python-tuple-is b) (%py-any-subclass? c (python-tuple-elems b)))
-      ((%py-class-is b) (python-subclass? c b))
+      ((%py-class-is b) (%py-subclass-ask c b))
       (#t
         (Err raise (lit type)
           "issubclass() arg 2 must be a class or tuple of classes" ())))))
+; B's metaclass decides when the program wrote a __subclasscheck__ for it
+(def %py-subclass-ask
+  (fn (_ c b)
+    (let ((ask (if (%py-class-program? b) (%py-meta-dunder b "__subclasscheck__") ())))
+      (if (null? ask) (python-subclass? c b) (%py-truthy (ask c))))))
 (def %py-any-subclass?
   (fn (self c bs)
     (match
       ((null? bs) #f)
       ((not (%py-class-is (first bs)))
         (Err raise (lit type) "issubclass() arg 2 must be a class or tuple of classes" ()))
-      ((python-subclass? c (first bs)) #t)
+      ((%py-subclass-ask c (first bs)) #t)
       (#t (self c (rest bs))))))
 
 ; enumerate and filter are builtin iterators, like map (%py-it): a step over

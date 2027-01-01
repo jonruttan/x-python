@@ -29,7 +29,7 @@
   ps-write-bytes-to python-alist-find python-barr-is python-barr-set! python-boolnorm
   python-bytes-is python-bytes-list python-bytes-new python-class-name python-class-new
   python-class-qualname python-cls-object python-drop python-exc-FileExistsError
-  python-exc-FileNotFoundError python-exc-IsADirectoryError python-exc-OSError
+  python-exc-FileNotFoundError python-exc-IsADirectoryError python-exc-NotADirectoryError python-exc-OSError
   python-exc-PermissionError python-exc-ValueError python-fx- python-fx< python-instantiate
   python-iter-elems python-length python-list-cat python-list-new python-module-new
   python-native-of python-obj-attrs python-obj-class python-obj-new python-obj-set-attrs!
@@ -1004,6 +1004,7 @@
           ((= en 2) python-exc-FileNotFoundError)
           ((= en 13) python-exc-PermissionError)
           ((= en 17) python-exc-FileExistsError)
+          ((= en 20) python-exc-NotADirectoryError)
           ((= en 21) python-exc-IsADirectoryError)
           (#t python-exc-OSError))
         (list en (python-str-of-x (%py-os-text en)) (python-str-of-x path))))))
@@ -1081,6 +1082,8 @@
 ; The row in the table of built-in modules (python/modules).
 (PyModule def-static! (lit io) (fn (_ cls) (python-io-module)))
 
+(def python-os-raise! %py-os-raise!)
+
 (provide python/io
-  python-cls-BytesIO python-cls-StringIO python-io-attr python-io-class python-io-drain! python-io-is
+  python-os-raise! python-cls-BytesIO python-cls-StringIO python-io-attr python-io-class python-io-drain! python-io-is
   python-io-line! python-io-module python-io-std python-io-text? python-open)

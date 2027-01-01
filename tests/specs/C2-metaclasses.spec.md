@@ -103,3 +103,14 @@ TypeError metaclass conflict: the metaclass of a derived class must be a (non-st
 type
 True M
 ```
+
+### a metaclass answers isinstance and issubclass
+
+```python
+(python-run "class M(type):\n    def __instancecheck__(cls, o): return hasattr(o, 'quack') or super().__instancecheck__(o)\n    def __subclasscheck__(cls, c): return 'quack' in dir(c) or type.__subclasscheck__(cls, c)\nclass Duck(metaclass=M): pass\nclass Mallard(Duck): pass\nclass Robot:\n    quack = 1\nprint(isinstance(Robot(), Duck), isinstance(3, Duck), isinstance(Duck(), Duck), isinstance(Mallard(), Duck), isinstance(3, (Duck, int)), isinstance(Duck(), Mallard))\nprint(issubclass(Robot, Duck), issubclass(int, Duck), issubclass(Mallard, Duck), issubclass(int, (Duck, int)), issubclass(Duck, Duck))\n")
+```
+---
+```output
+True False True True True False
+True False True True True
+```

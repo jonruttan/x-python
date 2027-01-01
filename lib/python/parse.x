@@ -1814,6 +1814,7 @@
         (list "PermissionError"   (lit python-exc-PermissionError))
         (list "FileExistsError"   (lit python-exc-FileExistsError))
         (list "IsADirectoryError" (lit python-exc-IsADirectoryError))
+        (list "NotADirectoryError" (lit python-exc-NotADirectoryError))
         (list "open"              (lit python-open))
         (list "IOError"           (lit python-exc-OSError))
         (list "EOFError"          (lit %py-exc-EOFError))
@@ -2813,8 +2814,10 @@
 (def %py-with-raised
   (fn (_ async?)
     (if async?
-      (list (lit %py-awith-exc) (lit %py-gen) (lit %py-mgr) (lit %py-we))
-      (list (lit %py-with-exc) (lit %py-mgr) (lit %py-we)))))
+      (list (lit %py-awith-exc) (lit %py-gen) (lit %py-mgr) (lit %py-we)
+        (%py-frame-name-now) (%py-parse-file-now))
+      (list (lit %py-with-exc) (lit %py-mgr) (lit %py-we)
+        (%py-frame-name-now) (%py-parse-file-now)))))
 
 (def %py-with-body ())
 (def %py-with-body-of ())
@@ -3789,7 +3792,7 @@
                       (list (lit %seq)
                         (list (lit set!) sym (list (lit %py-exc-instance-now) (lit %py-exc)))
                         (%py-finally-form body
-                          (list (lit set!) sym (lit %py-deleted))))))))
+                          (list (lit set!) sym (lit %py-deleted)) #f))))))
             (if (null? matcher)
               handler
               (list (lit if) matcher handler (self (rest clauses))))))))))
@@ -3853,7 +3856,7 @@
                             (list (lit if) (list (lit first) (lit %py-ok)) (first e) ())))))))
               (pair
                 (if (null? (first f)) guarded
-                  (%py-finally-form guarded (first (first f))))
+                  (%py-finally-form guarded (first (first f)) #t))
                 (rest f))))))))))
 
 ; A body with a finally.  The finally body is emitted once, as a thunk, and
@@ -3867,8 +3870,11 @@
 ; the guard around the body, and the handler must pass that exception on
 ; without running the finally a second time.  A try's finally and an except
 ; clause's `as` unbinding are both this pattern.
+; Only a try's finally, where TELLS? is true, runs the program's code, and runs
+; it with the exception passing through as the one being handled
+; (python/runtime-flow.x, %py-passing).
 (def %py-finally-form
-  (fn (_ body fin)
+  (fn (_ body fin tells?)
     (list (lit let) (list (list (lit %py-fin-done) (list (lit pair) #f ())))
      (list (lit let)
       (list (list (lit %py-fin-th)
@@ -3880,8 +3886,11 @@
         (list (lit guard)
           (list (lit %py-fin)
             (list (lit %seq) (list (lit %py-wind-drop!) (lit %py-fin-w))
-              (list (lit %seq) (list (lit %py-fin-th))
-                (list (lit error) (lit %py-fin)))))
+              (if tells?
+                (list (lit %py-passing) (lit %py-fin) (%py-frame-name-now) (%py-parse-file-now)
+                  (list (lit fn) (list (lit _)) (list (lit %seq) (list (lit %py-fin-th)) #f)))
+                (list (lit %seq) (list (lit %py-fin-th))
+                  (list (lit error) (lit %py-fin))))))
           (list (lit %seq) body
             (list (lit %seq) (list (lit %py-wind-drop!) (lit %py-fin-w))
               (list (lit %py-fin-th))))))))))

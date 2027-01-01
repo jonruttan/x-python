@@ -24,3 +24,18 @@ int True True
 None dflt
 str
 ```
+
+### chdir
+
+```python
+(python-run "def t(name, f):\n    try:\n        print(name, f())\n    except BaseException as e:\n        print(name, type(e).__name__, e)\nimport os\nhere = os.getcwd()\nprint(os.chdir('/'), os.getcwd())\nimport heapq\nprint(os.chdir(here), os.getcwd() == here)\nt('missing', lambda: os.chdir('/no/such/dir'))\nt('file', lambda: os.chdir('/etc/hosts'))\nt('float', lambda: os.chdir(3.5))\nprint(NotADirectoryError.__bases__)\n")
+```
+---
+```output
+None /
+None True
+missing FileNotFoundError [Errno 2] No such file or directory: '/no/such/dir'
+file NotADirectoryError [Errno 20] Not a directory: '/etc/hosts'
+float TypeError chdir: path should be string, bytes, os.PathLike or integer, not float
+(<class 'OSError'>,)
+```

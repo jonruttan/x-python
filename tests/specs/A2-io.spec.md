@@ -265,3 +265,15 @@ UnicodeEncodeError
 True
 True
 ```
+
+### print writes to what sys.stdout is
+
+```python
+(python-run "import sys, io\nold = sys.stdout\nsys.stdout = s = io.StringIO()\nprint('a', 1, sep='-')\nprint('b', end='')\nprint('c', file=old)\nsys.stdout = None\nprint('nowhere')\nsys.stdout = old\nprint(repr(s.getvalue()))\nclass W:\n    def __init__(self): self.got = []\n    def write(self, x): self.got.append(x)\nsetattr(sys, 'stdout', W())\nprint(1, 2)\ngot, sys.stdout = sys.stdout.got, old\nprint(got)\n")
+```
+---
+```output
+c
+'a-1\nb'
+['1', ' ', '2', '\n']
+```
