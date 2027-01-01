@@ -809,26 +809,59 @@
               %py-int-arith-rows)))))
     "int"))
 
-; An int's attribute is a method of the int class bound to the value -- a
-; classmethod binds the class -- or Python's AttributeError.
-(def %py-int-attr
-  (fn (_ v name)
-    (let ((m (%py-method-find %py-cls-int name)))
+; An int's or a float's attribute is a method of its class CLS, which Python
+; calls PYNAME, bound to the value -- a classmethod binds the class -- or Python's
+; AttributeError.
+(def %py-num-attr
+  (fn (_ v name cls pyname)
+    (let ((m (%py-method-find cls name)))
       (match
         ((null? m)
           (Err raise (lit attribute)
-            (Str8 append "'int' object has no attribute '" (Str8 append name "'")) ()))
+            (Str8 append "'"
+              (Str8 append pyname
+                (Str8 append "' object has no attribute '" (Str8 append name "'")))) ()))
         ((%py-desc-is m)
           (match
-            ((eq? (%py-desc-py-type m) (lit classmethod)) (%py-bound-new (%py-desc-fn m) %py-cls-int))
+            ((eq? (%py-desc-py-type m) (lit classmethod)) (%py-bound-new (%py-desc-fn m) cls))
             ((eq? (%py-desc-py-type m) (lit property)) ((%py-desc-fn m) v))
             (#t (%py-desc-fn m))))
         (#t (%py-bound-new m v))))))
 (def %py-cls-bool
   (python-class-new "bool" %py-cls-int
     (list (pair "%final" #t) (pair "%ctor" %py-bool-ctor)) "bool"))
+; x.as_integer_ratio(): the float's s * 2**k as two ints in lowest terms, which
+; for a negative k means halving s and the 2**-k together while s is even.
+(def %py-float-ratio-low
+  (fn (self s k)
+    (if (if (= k 0) #t (= (Num modulo s 2) 1))
+      (python-tuple-new (list s (Num expt 2 k)))
+      (self (Num quotient s 2) (- k 1)))))
+(def %py-float-ratio
+  (fn (_ v)
+    (match
+      ((Float nan? v) (Err raise (lit value) "cannot convert NaN to integer ratio" ()))
+      ((Float inf? v) (Err raise (lit overflow) "cannot convert Infinity to integer ratio" ()))
+      (#t
+        (let ((p (%py-float-parts v)))
+          (match
+            ((= (first p) 0) (python-tuple-new (list 0 1)))
+            ((< (rest p) 0) (%py-float-ratio-low (first p) (- 0 (rest p))))
+            (#t (python-tuple-new (list (* (first p) (Num expt 2 (rest p))) 1)))))))))
+(def %py-float-rows
+  (list
+    (pair "real"          (python-desc-new (lit property) (%py-int-un-op %py-ident)))
+    (pair "imag"          (python-desc-new (lit property) (fn (_ self) 0.0)))
+    (pair "conjugate"     (python-sig! (%py-int-un-op %py-ident) "conjugate" (list "self") 1 #f))
+    (pair "as_integer_ratio"
+      (python-sig! (%py-int-un-op %py-float-ratio) "as_integer_ratio" (list "self") 1 #f))
+    (pair "is_integer"
+      (python-sig!
+        (%py-int-un-op (fn (_ v) (if (Float finite? v) (= v (Float floor v)) #f)))
+        "is_integer" (list "self") 1 #f))))
 (def %py-cls-float
-  (python-class-new "float" python-cls-object (list (pair "%ctor" %py-float-ctor)) "float"))
+  (python-class-new "float" python-cls-object
+    (pair (pair "%ctor" %py-float-ctor) %py-float-rows) "float"))
 (def %py-cls-complex
   (python-class-new "complex" python-cls-object (list (pair "%ctor" %py-complex-ctor)) "complex"))
 (def %py-str-methods

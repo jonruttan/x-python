@@ -26,6 +26,7 @@
   python-byte-len python-bytes-is python-bytes-list python-char-code python-cls-SimpleNamespace
   python-dict-entries python-dict? python-exc-SystemExit python-implementation-version
   python-exc-info python-exception-now
+  python-hash-inf python-hash-prime
   python-instantiate python-length python-list-elems python-list-new python-list? python-module-new
   python-modules-now python-obj-attrs python-obj-is python-obj-new python-obj-set-attrs!
   python-path-now python-raise python-reverse python-set-elems python-set-is python-sig! python-str-cps
@@ -138,6 +139,15 @@
           ; the largest int a CPython machine word holds; this runtime has
           ; bigints and no such limit, and the number is what programs test
           (pair "maxsize" 9223372036854775807)
+          ; how hash() treats numbers (python/runtime-obj.x), which Fraction's
+          ; own hash follows; a str hashes by a plain polynomial, unseeded
+          (pair "hash_info"
+            (python-instantiate
+              (python-namedtuple-class "hash_info" "sys.hash_info"
+                (list "width" "modulus" "inf" "nan" "imag" "algorithm" "hash_bits" "seed_bits"
+                      "cutoff"))
+              (list 64 python-hash-prime python-hash-inf 0 1000003 (python-str-of-x "polynomial")
+                    32 0 0)))
           ; the running program's own, which the importer reads (runtime-flow.x)
           (pair "path" (python-path-now))
           (pair "argv" (python-list-new ()))

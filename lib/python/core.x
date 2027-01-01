@@ -97,6 +97,7 @@
   python-exc-OSError python-exc-PermissionError python-exc-SystemExit python-exc-ValueError
   python-f-2p64 python-f-pow python-fasinh python-fcopysign python-fcosh python-float-of-str
   python-flog1p python-floordiv python-fsinh python-ftanh python-fx- python-fx< python-ge python-gt
+  python-hash-inf python-hash-prime
   python-implementation-version python-in python-in-walk python-init-receiver!
   python-instantiate python-int-encode python-int-invert python-int-join python-iter-elems
   python-kwargs-of

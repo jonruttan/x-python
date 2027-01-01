@@ -786,6 +786,12 @@
 ; but the only correct answer: routing 10**25 through a double loses it to
 ; 9.22e+18, and Python keeps the exact integer.  Everything else converts,
 ; refuses an infinity or a NaN, and comes back an int.
+; An object with its own __floor__, __ceil__ or __trunc__ answers for itself.
+(def %py-mwhole-of
+  (fn (_ name k)
+    (fn (_ x)
+      (let ((m (if (python-obj-is x) (python-dunder x name) ())))
+        (if (null? m) (%py-mwhole x k) (m))))))
 (def %py-mwhole
   (fn (_ x k)
     (let ((n (python-boolnorm x)))
@@ -903,6 +909,21 @@
         (%py-mdomain-got %py-mgamma-message v)
         (%py-mlgamma-1 v)))))
 
+; gcd and lcm of any number of ints: Euclid's, on their magnitudes.  Every
+; argument is checked, those after a 0 that settles the lcm included.
+(def %py-mindex
+  (fn (_ v)
+    (let ((n (%py-range-int v))) (if (< n 0) (- 0 n) n))))
+(def %py-mgcd (fn (self a b) (if (= b 0) a (self b (Num modulo a b)))))
+(def %py-mgcd-all
+  (fn (self ns acc) (if (null? ns) acc (self (rest ns) (%py-mgcd acc (%py-mindex (first ns)))))))
+(def %py-mlcm-all
+  (fn (self ns acc)
+    (if (null? ns)
+      acc
+      (let ((n (%py-mindex (first ns))))
+        (self (rest ns)
+          (if (if (= acc 0) #t (= n 0)) 0 (* acc (Num quotient n (%py-mgcd acc n)))))))))
 (def %py-mfactorial
   (fn (self n acc)
     (if (< n 2) acc (self (- n 1) (* acc n)))))
@@ -1025,9 +1046,11 @@
         ; floor, ceil and trunc answer INTS in Python, unlike libm's -- and an
         ; infinity has no integer to answer with (OverflowError), a NaN no
         ; value at all (ValueError)
-        (pair "floor" (fn (_ x) (%py-mwhole x (lit floor))))
-        (pair "ceil" (fn (_ x) (%py-mwhole x (lit ceil))))
-        (pair "trunc" (fn (_ x) (%py-mwhole x (lit trunc))))
+        (pair "floor" (%py-mwhole-of "__floor__" (lit floor)))
+        (pair "ceil" (%py-mwhole-of "__ceil__" (lit ceil)))
+        (pair "trunc" (%py-mwhole-of "__trunc__" (lit trunc)))
+        (pair "gcd" (fn (_ . ns) (%py-mgcd-all ns 0)))
+        (pair "lcm" (fn (_ . ns) (%py-mlcm-all ns 1)))
         (pair "factorial"
           (fn (_ n)
             (let ((k (python-boolnorm n)))
