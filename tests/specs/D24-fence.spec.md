@@ -61,6 +61,54 @@ mark is on has nothing after it, and the next line is the prose.
 ---
     3
 
+### a mark that a Python name would begin with ends the block
+
+`END` alone is a name, as long as the mark: the mark ends the block all the
+same, and `END` is never looked up.
+
+```python
+(let ((fd (df-pipe "k = 4\nk + 2\nEND\nBetween.\n")))
+  (let ((r (Reader with-fd fd
+             (fn (_)
+               (let ((v (Reader with-fence "END" (fn (_) (Lang run-input "python")))))
+                 (list v (Reader line) (Reader line)))))))
+    (File close fd)
+    (write r) (newline)))
+```
+---
+    (6 "" "Between.")
+
+### a mark that a Python string would begin with ends the block
+
+Three quotes open a string that runs to the end of the source: the mark
+ends the block, and the text after it is the reader's.
+
+```python
+(let ((fd (df-pipe "k = 4\nk + 3\n'''\nBetween.\n")))
+  (let ((r (Reader with-fd fd
+             (fn (_)
+               (let ((v (Reader with-fence "'''" (fn (_) (Lang run-input "python")))))
+                 (list v (Reader line) (Reader line)))))))
+    (File close fd)
+    (write r) (newline)))
+```
+---
+    (7 "" "Between.")
+
+### the rest of the mark's line is the reader's
+
+```python
+(let ((fd (df-pipe "k = 4\nk + 4\n~~~ trailing\nBetween.\n")))
+  (let ((r (Reader with-fd fd
+             (fn (_)
+               (let ((v (Reader with-fence "~~~" (fn (_) (Lang run-input "python")))))
+                 (list v (Reader line) (Reader line)))))))
+    (File close fd)
+    (write r) (newline)))
+```
+---
+    (8 " trailing" "Between.")
+
 ### with no fence a source is read to its end
 
 `~` is Python's invert: `~5` is -6.
