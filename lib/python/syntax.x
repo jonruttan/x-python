@@ -50,7 +50,7 @@
         "setattr" "delattr" "issubclass" "enumerate" "filter" "reversed"
         "SystemExit" "BaseException" "Exception" "ImportError"
         "ModuleNotFoundError" "OSError" "FileNotFoundError" "PermissionError"
-        "FileExistsError" "IsADirectoryError" "open" "IOError" "EOFError"
+        "FileExistsError" "IsADirectoryError" "NotADirectoryError" "open" "IOError" "EOFError"
         "KeyboardInterrupt" "IndentationError" "UnicodeError"
         "UnicodeDecodeError" "UnicodeEncodeError" "MemoryError" "OverflowError"
         "NotImplementedError" "ArithmeticError" "LookupError"

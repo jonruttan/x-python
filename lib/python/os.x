@@ -23,7 +23,9 @@
 (module python/os)
 (import python/modules PyModule)
 (import python/core
-  python-instantiate python-module-new python-sig! python-str-of-x python-text->x)
+  python-class-name python-instantiate python-module-new python-sig! python-str-is
+  python-str-of-x python-text->x python-type-of)
+(import python/io python-os-raise!)
 (import python/collections python-namedtuple-class)
 
 ; uname() is a named tuple of five strs, printed as CPython prints it,
@@ -42,6 +44,17 @@
     (let ((v (Sys getenv (python-text->x key))))
       (if (null? v) (if (null? dflt) () (first dflt)) (python-str-of-x v)))))
 
+; chdir(path): a str only, so far
+(def %py-chdir
+  (fn (_ path)
+    (if (not (python-str-is path))
+      (Err raise (lit type)
+        (Str8 append "chdir: path should be string, bytes, os.PathLike or integer, not "
+          (python-class-name (python-type-of path))) ())
+      (let ((p (python-text->x path)))
+        (let ((r (Sys chdir p)))
+          (if (< r 0) (python-os-raise! (Err errno-of r) p) ()))))))
+
 (def python-os-module
   (fn (_)
     (let ((ur (python-namedtuple-class "uname_result" "posix.uname_result" %py-uname-fields)))
@@ -58,6 +71,7 @@
           (pair "devnull" (python-str-of-x "/dev/null"))
           (pair "uname" (fn (_) (%py-uname ur)))
           (pair "getcwd" (fn (_) (python-str-of-x (Sys getcwd))))
+          (pair "chdir" (python-sig! %py-chdir "chdir" (list "path") 1 #f))
           (pair "getpid" (fn (_) (Sys getpid)))
           (pair "cpu_count" (fn (_) (Sys cpu-count)))
           (pair "getenv" (python-sig! %py-getenv "getenv" (list "key" "default") 1 #f)))))))

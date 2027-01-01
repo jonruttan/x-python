@@ -1110,7 +1110,13 @@
       (pair "__prepare__"
         (python-desc-new (lit classmethod)
           (python-sig! (fn (_ mcls . a) (python-dict-new ()))
-            "__prepare__" (list "mcls") 1 #t "kwds" () #t))))
+            "__prepare__" (list "mcls") 1 #t "kwds" () #t)))
+      ; what isinstance() and issubclass() ask, for a metaclass to override
+      (pair "__instancecheck__" (fn (_ cls v) (python-subclass? (python-type-of v) cls)))
+      (pair "__subclasscheck__"
+        (fn (_ cls c)
+          (if (%py-class-is c) (python-subclass? c cls)
+            (Err raise (lit type) "issubclass() arg 1 must be a class" ())))))
     "type"))
 
 ; The types a callable, a generator and a bound method answer to.  CPython
@@ -1413,7 +1419,11 @@
       (if (not (%py-class-is cls))
         (Err raise (lit type)
           "isinstance() arg 2 must be a type or tuple of types" ())
-        (python-subclass? (python-type-of v) cls)))))
+        (let ((c (python-type-of v)))
+          (if (eq? c cls)
+            #t
+            (let ((ask (if (%py-class-program? cls) (%py-meta-dunder cls "__instancecheck__") ())))
+              (if (null? ask) (python-subclass? c cls) (%py-truthy (ask v))))))))))
 
 (python-sweep!)
 ; --- Slicing -----------------------------------------------------------------

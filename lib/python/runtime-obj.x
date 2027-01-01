@@ -593,7 +593,29 @@
             (%seq (%py-display (first vs))
               (self (rest vs) #f))))))
     (%seq (%go args #t) (display end))))
-(def %py-print (fn (_ . args) (%py-print-with " " "\n" args)))
+(def %py-print (fn (_ . args) (%py-print-out " " "\n" args)))
+; print() writes to what sys.stdout is when it is called.  That is the process's
+; own until a program stores something else there, which sets this cell
+; (python/runtime-flow.x, %py-mod-set!), so a program that never does pays one
+; read.  None there is no output at all, as in Python.
+(def %py-stdout-set (pair #f ()))
+(def %py-print-out
+  (fn (_ sep end args)
+    (if (not (first %py-stdout-set))
+      (%py-print-with sep end args)
+      (let ((f (%py-getattr (%py-import "sys") "stdout")))
+        (match
+          ((null? f) ())
+          ((%py-stdout-own? f)
+            (%seq (%set-first! %py-stdout-set #f) (%py-print-with sep end args)))
+          (#t (%py-print-to f sep end args)))))))
+(def %py-stdout-own?
+  (fn (_ f)
+    (if (python-obj-is f)
+      (let ((fd (python-alist-find "%fd" (python-obj-attrs f))))
+        (if (null? fd) #f
+          (if (%py-class-program? (python-obj-class f)) #f (eq? (rest fd) 1))))
+      #f)))
 
 ; `print(..., file=x)` asks x for `write` and calls it once per piece: every
 ; value, every separator, and the end -- including an empty one, which is a
@@ -636,7 +658,7 @@
     (check kws)
     (let ((sep (pick "sep" " ")) (end (pick "end" "\n")) (file (pick "file" ())))
       (if (null? file)
-        (%py-print-with sep end args)
+        (%py-print-out sep end args)
         (%py-print-to file sep end args)))))
 
 ; --- Exceptions --------------------------------------------------------------
@@ -764,7 +786,15 @@
             (def rs
               (fn (self l) (if (null? l) () (pair (python-repr-of (first l)) (self (rest l))))))
             (Str8 append (python-class-name (python-obj-class self))
-              (Str8 append "(" (Str8 append (Str8 join ", " (if (null? a) () (rs (python-tuple-elems (rest a))))) ")")))))))
+              (Str8 append "(" (Str8 append (Str8 join ", " (if (null? a) () (rs (python-tuple-elems (rest a))))) ")"))))))
+      ; What an exception answers until it is raised, or raised from another:
+      ; a raise stores its own on the instance (python/runtime-flow.x).
+      (pair "__traceback__" ())
+      (pair "__cause__" ())
+      (pair "__context__" ())
+      (pair "__suppress_context__" #f)
+      (pair "with_traceback"
+        (fn (_ self tb) (%seq (%py-setattr self "__traceback__" tb) self))))
     "BaseException"))
 
 (python-sweep!)
@@ -812,6 +842,8 @@
   (%py-exc-new "FileExistsError" python-exc-OSError))
 (def python-exc-PermissionError
   (%py-exc-new "PermissionError" python-exc-OSError))
+(def python-exc-NotADirectoryError
+  (%py-exc-new "NotADirectoryError" python-exc-OSError))
 (def python-exc-IsADirectoryError
   (%py-exc-new "IsADirectoryError" python-exc-OSError))
 (def %py-exc-EOFError        (%py-exc-new "EOFError"        %py-exc-Exception))

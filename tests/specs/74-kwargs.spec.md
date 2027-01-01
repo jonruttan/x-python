@@ -45,3 +45,14 @@
 ```output
 1 {'colour': 'red'}
 ```
+
+### a method that takes its self in *args
+
+```python
+(python-run "class C:\n    def __init__(*args, **kw):\n        self, *args = args\n        self.made = args, kw\n    def m(*args, **kw):\n        return len(args), args[1:], kw\n    def n(*args, k=0):\n        return len(args), k\n    def __call__(*args, **kw):\n        return args[1:], kw\nclass D(C):\n    def m(*args, **kw):\n        return super(D, args[0]).m(*args[1:], **kw)\nc = C(1, a=2)\nprint(c.made, c.m(1, x=2), c.m(x=2, self=3), c.n(5, k=6), c(7, y=8))\nf = c.m\nprint(f(1, x=2), C.m(c, 1, x=2), D(0).m(4, z=5))\n")
+```
+---
+```output
+([1], {'a': 2}) (2, (1,), {'x': 2}) (1, (), {'x': 2, 'self': 3}) (2, 6) ((7,), {'y': 8})
+(2, (1,), {'x': 2}) (2, (1,), {'x': 2}) (2, (4,), {'z': 5})
+```

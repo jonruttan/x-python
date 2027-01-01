@@ -94,6 +94,7 @@
   python-dq-set-max! python-drop python-drop-last python-dunder python-els-count python-els-drop-at
   python-els-index python-els-insert-at python-els-repeat python-els-set-at python-eq
   python-exc-FileExistsError python-exc-FileNotFoundError python-exc-IsADirectoryError
+  python-exc-NotADirectoryError
   python-exc-OSError python-exc-PermissionError python-exc-SystemExit python-exc-ValueError
   python-f-2p64 python-f-pow python-fasinh python-fcopysign python-fcosh python-float-of-str
   python-flog1p python-floordiv python-fsinh python-ftanh python-fx- python-fx< python-ge python-gt
