@@ -81,7 +81,9 @@
             (Err raise (lit attribute)
               (Str8 append (Str8 append "'complex' object has no attribute '" name) "'") ()))))
       ; an int's methods live on the int class
-      ((eq? (python-num-py-type (python-boolnorm obj)) (lit int)) (%py-int-attr obj name))
+      ((eq? (python-num-py-type (python-boolnorm obj)) (lit int))
+        (%py-num-attr obj name %py-cls-int "int"))
+      ((%py-float-is obj) (%py-num-attr obj name %py-cls-float "float"))
       (#t
         (let ((sig (%py-sig-of obj)))
           (if (null? sig)

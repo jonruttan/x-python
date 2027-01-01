@@ -127,7 +127,17 @@
         (let ((r2 (%py-side b a rname)))
           (if (not (eq? r2 %py-NotImplemented))
             r2
-            (%py-op-refuse opname a b))))))))
+            (%py-binop-refuse opname a b))))))))
+; Neither side took it.  A str, list or tuple on the left of + was asked to
+; concatenate last, so the refusal is that one's.
+(def %py-binop-refuse
+  (fn (_ opname a b)
+    (match
+      ((not (Str8 =? opname "+")) (%py-op-refuse opname a b))
+      ((python-str-is a) (%py-concat-refuse "str" b))
+      ((python-list? a) (%py-concat-refuse "list" b))
+      ((python-tuple-is a) (%py-concat-refuse "tuple" b))
+      (#t (%py-op-refuse opname a b)))))
 
 ; augmented + on a list is list.extend, which takes any iterable -- while
 ; plain + demands a list.  Python draws that line and the corpus tests it.
@@ -499,6 +509,9 @@
 ; TRUE DIVISION ALWAYS PRODUCES A FLOAT.  `1 / 2` is 0.5 in Python 3 and an
 ; exact 1/2 in x, and that difference is the reason this bundle declares xenon
 ; -- float is reachable from the first arithmetic a beginner types.
+; Two ints a double holds exactly divide as doubles; past 2**53 each would be
+; rounded before the division and the quotient after it, or overflow to inf / inf,
+; so the quotient is rounded once from the exact ratio (%py-idiv-round).
 ; DIVISION BY ZERO RAISES.  It answered `inf` for `1 / 0`, `0` for `1 // 0`
 ; and None for `1 % 0` -- three more silent wrong answers, and the three
 ; Python spells ZeroDivisionError.  The message is Python's own, the same for
@@ -507,6 +520,57 @@
 ; These raise an Err rather than building an instance, like every other raise
 ; this runtime makes.  The label is what `except ZeroDivisionError` matches on;
 ; see the exception section for why both layouts are caught the same way.
+
+; How many bits a positive int takes.  A bigint is cut at the largest 2**(32 * 2**i)
+; it reaches, until what is left is a machine word.  Squaring for those powers
+; costs far more than the cuts, so the list of them is kept and grows as needed.
+(def %py-ibits-powers (pair 4294967296 ()))
+(def %py-ibits-next
+  (fn (_ ps)
+    (if (null? (rest ps)) (%set-rest! ps (pair (* (first ps) (first ps)) ())) ())
+    (rest ps)))
+(def %py-ibits-small
+  (fn (self n k) (if (= n 0) k (self (Num quotient n 2) (+ k 1)))))
+(def %py-ibits-cut
+  (fn (self ps k n)
+    (let ((qs (%py-ibits-next ps)))
+      (if (< n (first qs)) (pair (first ps) k) (self qs (* k 2) n)))))
+(def %py-ibits
+  (fn (self n)
+    (if (< n 4294967296)
+      (%py-ibits-small n 0)
+      (let ((c (%py-ibits-cut %py-ibits-powers 32 n)))
+        (+ (rest c) (self (Num quotient n (first c))))))))
+; n / d to the nearest int, a tie going to the even one; both positive.
+(def %py-idiv-even
+  (fn (_ n d)
+    (let ((q (Num quotient n d)))
+      (let ((r (* 2 (- n (* q d)))))
+        (match
+          ((< r d) q)
+          ((= r d) (if (= (Num modulo q 2) 0) q (+ q 1)))
+          (#t (+ q 1)))))))
+(def %py-2pow (fn (_ k) (Num expt 2 k)))
+; a / b for positive ints: 2**t is the largest power of two in the quotient, and
+; e the exponent of the last bit a double keeps of it, a subnormal's included.
+(def %py-idiv-pos
+  (fn (_ a b)
+    (let ((d (- (%py-ibits a) (%py-ibits b))))
+      (let ((t (if (if (< d 0) (< (* a (%py-2pow (- 0 d))) b) (< a (* b (%py-2pow d)))) (- d 1) d)))
+        (let ((e (if (< t -1022) -1074 (- t 52))))
+          (let ((q (if (< e 0) (%py-idiv-even (* a (%py-2pow (- 0 e))) b) (%py-idiv-even a (* b (%py-2pow e))))))
+            (if (if (> t 1023) #t (if (= t 1023) (= q 9007199254740992) #f))
+              (Err raise (lit overflow) "integer division result too large for a float" ())
+              (* (* q 1.0) (Float pow 2.0 (* e 1.0))))))))))
+(def %py-idiv-round
+  (fn (_ a b)
+    (if (= a 0)
+      0.0
+      (let ((x (%py-idiv-pos (if (< a 0) (- 0 a) a) (if (< b 0) (- 0 b) b))))
+        (if (eq? (< a 0) (< b 0)) x (- 0.0 x))))))
+(def %py-in-double?
+  (fn (_ n) (if (< n 9007199254740993) (< -9007199254740993 n) #f)))
+
 (def python-div
   (fn (_ a0 b0)
     (def a (if (eq? a0 #t) 1 (if (eq? a0 #f) 0 a0)))
@@ -519,7 +583,11 @@
       ((if (eq? (%py-typeof-prim a) %py-th-complex) #t
             (eq? (%py-typeof-prim b) %py-th-complex))
         (%py-cx-arith a b "/" 3))
-      (#t (/ (* a 1.0) b)))))
+      ((if (%py-in-double? a) (%py-in-double? b) #f) (/ (* a 1.0) b))
+      ((if (eq? (%py-typeof-prim a) python-th-float) #t
+            (eq? (%py-typeof-prim b) python-th-float))
+        (/ (* a 1.0) b))
+      (#t (%py-idiv-round a b)))))
 
 ; FLOOR DIVISION OF FLOATS IS A FLOAT: 1.0 // 2 is 0.0 in Python, floor of
 ; the true quotient, where Num quotient wants exact operands.
@@ -728,13 +796,27 @@
 ; integer exponents and has no answer for 2 ** 0.5, inf or nan.  Python's
 ; one refusal on this path is 0.0 to a negative power.
 ; pow(a, b, m): modular exponentiation by squaring, with Python's sign rule
-; (the result takes the modulus's sign).
+; (the result takes the modulus's sign).  A negative exponent raises a's inverse
+; for the modulus, the x with a * x = 1 (mod m), which exists when a and m share
+; no factor; it is Euclid's gcd, keeping what each remainder is a multiple of.
+(def %py-inverse
+  (fn (_ a m)
+    (def go
+      (fn (self r0 r1 s0 s1)
+        (if (= r1 0)
+          (if (= r0 1)
+            s0
+            (Err raise (lit value) "base is not invertible for the given modulus" ()))
+          (let ((q (Num quotient r0 r1)))
+            (self r1 (- r0 (* q r1)) s1 (- s0 (* q s1)))))))
+    (let ((w (if (< m 0) (- 0 m) m)))
+      (go w (Num modulo a w) 0 1))))
 (def %py-powmod
-  (fn (_ a b m)
+  (fn (self a b m)
     (if (= m 0)
       (Err raise (lit value) "pow() 3rd argument cannot be 0" ())
       (if (< b 0)
-        (Err raise (lit value) "base is not invertible for the given modulus" ())
+        (self (%py-inverse a m) (- 0 b) m)
         (do
           (def go
             (fn (self base e acc)
@@ -742,6 +824,39 @@
                 (self (Num modulo (* base base) m) (Num quotient e 2)
                   (if (= (Num modulo e 2) 1) (Num modulo (* acc base) m) acc)))))
           (go (Num modulo a m) b (Num modulo 1 m)))))))
+; An operand that is an object is asked for __pow__ or __rpow__ with the modulus
+; as its last argument; an int subclass's instance goes by the int it carries.
+(def %py-pow3-side
+  (fn (_ x y m name)
+    (if (python-obj-is x)
+      (let ((f (python-dunder x name)))
+        (if (null? f) %py-NotImplemented (f y m)))
+      %py-NotImplemented)))
+(def %py-pow3-obj
+  (fn (_ a b m)
+    (let ((r1 (%py-pow3-side a b m "__pow__")))
+      (if (not (eq? r1 %py-NotImplemented))
+        r1
+        (let ((r2 (%py-pow3-side b a m "__rpow__")))
+          (if (not (eq? r2 %py-NotImplemented))
+            r2
+            (Err raise (lit type)
+              (Str8 append "unsupported operand type(s) for ** or pow(): "
+                (Str8 append "'"
+                  (Str8 append (python-class-name (python-type-of a))
+                    (Str8 append "', '"
+                      (Str8 append (python-class-name (python-type-of b))
+                        (Str8 append "', '"
+                          (Str8 append (python-class-name (python-type-of m)) "'")))))))
+              ())))))))
+(def %py-pow3-mod
+  (fn (_ a b m)
+    (let ((x (python-native-of a)) (y (python-native-of b)) (z (python-native-of m)))
+      (match
+        ((if (python-num? x) (if (python-num? y) (python-num? z) #f) #f)
+          (%py-powmod (python-boolnorm x) (python-boolnorm y) (python-boolnorm z)))
+        ((if (python-obj-is a) #t (python-obj-is b)) (%py-pow3-obj a b m))
+        (#t (Err raise (lit type) "pow() requires integers" ()))))))
 (def %py-pow3
   (fn (_ a b . m)
     ; `pow(x, y, None)` IS `pow(x, y)` -- Python says so, and the modulus
@@ -749,9 +864,7 @@
     ; are the same question.
     (if (if (null? m) #t (null? (first m)))
       (%py-pow a b)
-      (if (if (python-num? a) (if (python-num? b) (python-num? (first m)) #f) #f)
-        (%py-powmod (python-boolnorm a) (python-boolnorm b) (python-boolnorm (first m)))
-        (Err raise (lit type) "pow() requires integers" ())))))
+      (%py-pow3-mod a b (first m)))))
 
 (python-sweep!)
 (def %py-pow

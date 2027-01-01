@@ -381,9 +381,39 @@
           (def ei (+ (* wr th) (* wi lr)))
           (Complex from-polar (Float exp er) ei))))))
 
-; hash(): ints are their own hash (Python folds them modulo 2^61-1, which
-; only shows past 2^61), bools 0 and 1, integral floats their int, other
-; floats their bit pattern, complex CPython's real + 1000003 * imag.
+; A finite float exactly, as (s . x) for s * 2**x with s an int carrying the
+; sign: the mantissa with its hidden bit, and what the exponent field says.
+(def %py-float-parts
+  (fn (_ v)
+    (let ((u (python-ieee-raw v)))
+      (let ((neg (>= u python-ieee-2p63)))
+        (let ((low (if neg (- u python-ieee-2p63) u)))
+          (let ((e (Num quotient low python-f-2p52)) (m (Num modulo low python-f-2p52)))
+            (let ((s (if (= e 0) m (+ m python-f-2p52))))
+              (pair (if neg (- 0 s) s) (- (if (= e 0) 1 e) 1075)))))))))
+; A number's hash is its value modulo the prime 2**61 - 1, with the number's
+; sign, and equal numbers of any type hash alike, as in CPython: a float is
+; s * 2**x, and 2**61 is 1 there, so only x modulo 61 counts.  -1 hashes as -2.
+(def python-hash-prime 2305843009213693951)
+(def python-hash-inf 314159)
+(def %py-hash-int
+  (fn (_ n)
+    (match
+      ((= n -1) -2)
+      ((if (< n python-hash-prime) (< (- 0 python-hash-prime) n) #f) n)
+      ((< n 0) (let ((h (- 0 (Num modulo (- 0 n) python-hash-prime)))) (if (= h -1) -2 h)))
+      (#t (Num modulo n python-hash-prime)))))
+(def %py-hash-float
+  (fn (_ v)
+    (match
+      ((Float nan? v) (%py-id v))
+      ((Float inf? v) (if (< v 0.0) (- 0 python-hash-inf) python-hash-inf))
+      (#t
+        (let ((p (%py-float-parts v)))
+          (%py-hash-int (* (first p) (Num expt 2 (Num modulo (rest p) 61)))))))))
+
+; hash(): numbers by value (above), bools 0 and 1, complex CPython's
+; real + 1000003 * imag.
 ; order must not matter, so the element hashes are summed
 (def %py-set-hash
   (fn (self es acc)
@@ -401,10 +431,10 @@
       ; to fall through to "unhashable type".
       ((eq? v %py-NotImplemented) (%py-id v))
       ((eq? v %py-Ellipsis) (%py-id v))
-      ((%py-float-is v) (if (= v (Float floor v)) (Float ->int v) (first v)))
+      ((%py-float-is v) (%py-hash-float v))
       ((python-complex-is v)
         (+ (%py-hash (python-cre v)) (* 1000003 (%py-hash (python-cim v)))))
-      ((eq? (python-num-py-type v) (lit int)) v)
+      ((eq? (python-num-py-type v) (lit int)) (%py-hash-int v))
       ((python-str-is v) (%py-cp-hash (python-str-cps v) 0))
       ; bytes hash as the str of the same characters does, as in CPython; a
       ; bytearray is unhashable
@@ -479,14 +509,18 @@
       (let ((r (%py-hash-rule (first bs))))
         (if (null? r) (self (rest bs)) r)))))
 
-; What a __hash__ answered, as hash() answers it: a bool is its int, and
-; anything but an int is refused.
+; What a __hash__ answered, as hash() answers it: a bool is its int, -1 is -2,
+; an int past 64 bits is its own hash, and anything but an int is refused.
 (def %py-hash-answer
   (fn (_ h)
     (match
       ((eq? h #t) 1)
       ((eq? h #f) 0)
-      ((eq? (python-num-py-type h) (lit int)) h)
+      ((eq? (python-num-py-type h) (lit int))
+        (match
+          ((= h -1) -2)
+          ((if (< h 9223372036854775808) (< -9223372036854775809 h) #f) h)
+          (#t (%py-hash-int h))))
       (#t (Err raise (lit type) "__hash__ method should return an integer" ())))))
 
 ; Is v a machine float?  The type-handle compare python-num-py-type uses, taken
