@@ -247,6 +247,7 @@ rarely touch the same lines.
 | `datetime` | Python | `stdlib/datetime.py`, on `time` |
 | `enum` | Python | `stdlib/enum.py` |
 | `errno` | x | `lib/python/runtime-flow.x` |
+| `fractions` | Python | `stdlib/fractions.py` |
 | `functools` | Python | `stdlib/functools.py` |
 | `gc` | x | `lib/python/runtime-flow.x` |
 | `heapq` | Python | `stdlib/heapq.py` |
