@@ -28,8 +28,9 @@
   python-bytes-is python-bytes-list python-bytes-new python-bytes-of-codes python-bytes-only?
   python-bytes-str python-class-name python-class-new python-class-row-attr python-cls-object
   python-desc-new python-drop python-eq python-in python-iter-elems python-length python-list-cat
-  python-list-new python-native-of python-reverse python-set-nth python-slice-span python-str-of-x
-  python-take python-type-of type?)
+  python-list-new python-native-of python-opt python-reverse python-set-nth python-sig!
+  python-slice-span python-str python-str-is python-str-of-x python-take python-takes-at-most!
+  python-text->x python-type-of type?)
 (import python/array
   python-arr-buffer python-arr-el python-arr-info python-arr-is python-arr-item python-arr-set!
   python-arr-size python-arr-tc python-take-n)
@@ -193,6 +194,41 @@
   (fn (_ v)
     (if (Str8 =? (%py-mv-code v) "B") 1 (python-arr-size (python-arr-info (%py-mv-code v))))))
 
+; tobytes(order=None): the bytes the view covers, as a bytes of its own that a
+; later store to the target does not reach.  A view here has one dimension, so
+; every order lays the bytes out alike and the argument is only checked.
+(def %py-mv-order!
+  (fn (_ o)
+    (match
+      ((null? o) ())
+      ((not (python-str-is o))
+        (Err raise (lit type)
+          (Str8 append "tobytes() argument 'order' must be str or None, not "
+            (python-class-name (python-type-of o))) ()))
+      ((%py-mv-order-is (python-text->x o)) ())
+      (#t (Err raise (lit value) "order must be 'C', 'F' or 'A'" ())))))
+(def %py-mv-order-is
+  (fn (_ s) (match ((Str8 =? s "C") #t) ((Str8 =? s "F") #t) (#t (Str8 =? s "A")))))
+(def %py-mv-tobytes
+  (fn (_ o . a)
+    (%seq (python-takes-at-most! "tobytes" 1 (python-length a))
+      (%seq (%py-mv-order! (python-opt a 0 ()))
+        (python-bytes-new (%py-mv-bytes (python-native-of o)))))))
+; tolist(): its elements, which for an array's view are the array's values
+(def %py-mv-tolist
+  (fn (_ o . a)
+    (%seq (%py-mv-no-args! "tolist" a)
+      (python-list-new (python-mv-elems (python-native-of o))))))
+(def %py-mv-no-args!
+  (fn (_ name a)
+    (if (null? a) ()
+      (Err raise (lit type)
+        (Str8 append "memoryview."
+          (Str8 append name
+            (Str8 append "() takes no arguments ("
+              (Str8 append (python-str (python-length a)) " given)"))))
+        ()))))
+
 (def python-mv-attr
   (fn (_ v name)
     (match
@@ -218,6 +254,9 @@
     (pair "__iter__" (fn (_ o) (python-list-new (python-mv-elems (python-native-of o)))))
     ; the bytes it covers, as bytes.hex writes them
     (pair "hex" (fn (_ o . a) (python-bytes-hex (%py-mv-bytes (python-native-of o)) a)))
+    (pair "tobytes"
+      (python-sig! %py-mv-tobytes "tobytes" (list "self" "order") 1 #f () () #t))
+    (pair "tolist" (python-sig! %py-mv-tolist "tolist" (list "self") 1 #f () () #t))
     (pair "__contains__"
       (fn (_ o x) (python-in x (python-list-new (python-mv-elems (python-native-of o))))))
     (pair "__eq__"

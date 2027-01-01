@@ -453,7 +453,8 @@
         (Str8 append cname
           (Str8 append "() takes at most "
             (Str8 append (python-str limit)
-              (Str8 append " arguments (" (Str8 append (python-str n) " given)")))))
+              (Str8 append (if (= limit 1) " argument (" " arguments (")
+                (Str8 append (python-str n) " given)")))))
         ())
       ())))
 
