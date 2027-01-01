@@ -2282,6 +2282,82 @@
       ((= c 92) "unexpected character after line continuation character")
       (#t "invalid syntax"))))
 
+; THE READER'S CLOSING FENCE.  A block of a larger source ends at a mark, and
+; the session's reader is told so by a token handler (Reader with-fence).
+; This base never meets that handler, so it has a type of its own for the
+; mark the reader publishes (Reader fence).  With no mark (first %py-fence)
+; is nil and the analyser takes nothing.
+;
+; THE MARK ENDS THE INPUT WHERE IT IS SPELLED, not where its token is read.
+; A token of Python's that begins with the mark is as long as the mark or
+; longer -- a name for a mark of letters, a string for one of quotes -- and
+; the longest token wins, so the fence's own read is not always the one
+; called.  The type is made last, and the engine walks the newest type first:
+; its state, at the mark's last byte, latches this base's input as the engine
+; does at a descriptor's end and notes where the mark ended.  The types walked
+; after it meet the end of the input there, and the reads after it answer the
+; end marker.  The token that was read, whosever it is, is the fence
+; (%py-lex-input).
+(def %py-fence (pair () ()))        ; the mark, or nil
+(def %py-fence-hit (pair () ()))    ; the cell the fence latched, or nil
+(def %py-fence-at (pair () ()))     ; the buffer's read cursor past the mark
+(def %py-fence-flip!
+  (fn (_ cell) (%set-cell-int! cell (int- (int- 0 (%cell-int cell)) 1))))
+(def %py-fence-shut!
+  (fn (_ buffer score)
+    (if (null? (first %py-fence-hit))
+      (let ((cell (first (Base cell (if (null? (first %py-cbase)) %py-base (first %py-cbase))
+                                (lit filein)))))
+        (%seq (%set-first! %py-fence-hit cell)
+          (%seq (%py-fence-flip! cell)
+            (%seq (%set-first! %py-fence-at (%cell-int (rest buffer)))
+              (%score-set score 1 buffer)))))
+      (%score-set score 1 buffer))))
+(def %py-fence-state
+  (fn (self i)
+    (fn (_ buffer score chr)
+      (if (int= chr (str-byte-ref (first %py-fence) i))
+        (if (int= (int+ i 1) (%str-length (first %py-fence)))
+          (%py-fence-shut! buffer score)
+          (self (int+ i 1)))
+        ()))))
+(def %py-t-fence
+  (list
+    (pair (lit analyse)
+      (fn (_ buffer score chr)
+        (if (null? (first %py-fence)) ()
+          (if (int= chr (str-byte-ref (first %py-fence) 0))
+            (if (int= 1 (%str-length (first %py-fence)))
+              (%py-fence-shut! buffer score)
+              (%py-fence-state 1))
+            ()))))
+    (pair (lit read) (fn (_ . args) %token-eof))))
+(%py-tok-type! "PY-FENCE" %py-t-fence)
+; What this base read past the mark, as a string: the session's, and put back
+; on its input when the read is done.  The bytes are stepped over and read
+; back as the last one read.
+(def %py-fence-left
+  (fn (_ b)
+    (let ((buffer (first (Base cell b (lit buffer))))
+          (last-char (prim-ref (lit buf) (lit last-char))))
+      (let ((cur (rest buffer)))
+        (let ((end ((prim-ref (lit ptr) (lit ->int))
+                    ((prim-ref (lit obj) (lit ->ptr)) ((prim-ref (lit obj) (lit ref)) cur 1)))))
+          (bytes->str
+            (python-reverse
+              ((fn (self p acc)
+                 (if (int< p end)
+                   (%seq (%set-cell-int! cur (int+ p 1))
+                     (self (int+ p 1) (pair (last-char buffer) acc)))
+                   acc))
+               (first %py-fence-at) ()))))))))
+; The mark the session's reader is under, or nil: a platform whose Reader
+; publishes none has no fence to end at.
+(def %py-reader-fence
+  (fn (_)
+    (import x/reader/reader)
+    (guard (e ()) (Reader fence))))
+
 ; --- the base itself: made here, and remade after an image load -------------
 ; One door.  The image writer runs the transient thunk in the child (the
 ; base, the raw it reads through, and any compiled second base go to nil --
@@ -2365,7 +2441,10 @@
        (let ((head (%py-types-of b)))
          (if (same? head seen) () (%py-quiet-strays! b cell-of))
          (let ((t (Base eval b form)))
-           (if (same? t %token-eof) (python-reverse acc) (self (pair t acc) head)))))
+           ; a token read as the fence shut is the mark, whatever type won it
+           (if (if (same? t %token-eof) #t (if (null? (first %py-fence-hit)) #f #t))
+             (python-reverse acc)
+             (self (pair t acc) head)))))
      () ())))
 (def python-tokenize-input
   (fn (_)
@@ -2381,13 +2460,27 @@
           (%set-cell-int! own (%cell-int in))
           ; what a source before this one left unread is not this one's
           ((prim-ref (lit buf) (lit reset)) (first (Base cell b (lit buffer))))
+          (%set-first! %py-fence (%py-reader-fence))
+          (%set-first! %py-fence-hit ())
+          (%set-first! %py-fence-at ())
           (let ((toks (%py-lex-input b (list (prim-ref (lit io) (lit read)))
                         (prim-ref (lit type) (lit analyse-cell)))))
-            (%set-cell-int! in (%cell-int own))
-            (%set-cell-int! own was)
-            (%set-first! %py-ln-src was-src)
-            (%set-first! %py-ln-count was-count)
-            (%py-lex-done toks)))))))
+            ; a fence ends this source and not the session's input: the
+            ; latch comes off before the session takes the cell's word back
+            (let ((left (if (null? (first %py-fence-hit)) ""
+                          (%seq (%py-fence-flip! (first %py-fence-hit))
+                            (%py-fence-left b)))))
+              (%set-first! %py-fence ())
+              (%set-first! %py-fence-hit ())
+              (%set-first! %py-fence-at ())
+              (%set-cell-int! in (%cell-int own))
+              (%set-cell-int! own was)
+              (%set-first! %py-ln-src was-src)
+              (%set-first! %py-ln-count was-count)
+              ; what was read past the mark is the session's to read
+              (if (int= 0 (%str-length left)) ()
+                (%seq (import x/reader/reader) (Reader unread! left)))
+              (%py-lex-done toks))))))))
 
 (provide python/tokens
   %py-base %py-int->char %py-jit %py-jit-compile! %py-jit-number-labels
