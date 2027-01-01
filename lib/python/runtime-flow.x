@@ -2633,10 +2633,15 @@
       ((if (%py-gen-is v) #t (%py-it-is v)) v)
       ((python-io-is v) v)
       ((if (python-obj-is v) (not (null? (python-dunder v "__iter__"))) #f)
-        ((python-dunder v "__iter__")))
-      ((if (%py-class-is v) (%py-meta-has? v "__iter__") #f) ((%py-meta-dunder v "__iter__")))
+        (%py-iter-made ((python-dunder v "__iter__"))))
+      ((if (%py-class-is v) (%py-meta-has? v "__iter__") #f)
+        (%py-iter-made ((%py-meta-dunder v "__iter__"))))
       ((%py-range-is v) (%py-range-iter v))
       (#t (%py-src-gen (%py-iter-open v))))))
+; What an __iter__ answered, as the iterator iter() hands back.  The __iter__ a
+; subclass of list, dict, tuple, str or set inherits answers the value the
+; instance carries, which is not an iterator yet; anything else stands as it is.
+(def %py-iter-made (fn (_ it) (if (python-obj-is it) it (%py-iter it))))
 (def %py-src-gen
   (fn (_ src)
     (%py-gen-new
@@ -2668,11 +2673,7 @@
               (if (null? gi)
                 (pair (elems) ())
                 (list (lit %py-cursor) (%py-getitem-steps gi))))
-            (let ((it (it-m)))
-              (let ((nx (if (python-obj-is it) (python-dunder it "__next__") ())))
-                (if (null? nx)
-                  (pair (%py-iter-answer it) ())
-                  (list (lit %py-cursor) nx))))))
+            (%py-open-answer (it-m))))
         ; a range is read a step at a time too, never built, and a stream a
         ; line at a time
         (match
@@ -2680,13 +2681,21 @@
           ((%py-range-is v) (%py-range-iter v))
           ; a class its metaclass makes iterable, pulled as an object is
           ((if (%py-class-is v) (%py-meta-has? v "__iter__") #f)
-            (let ((it ((%py-meta-dunder v "__iter__"))))
-              (let ((nx (if (python-obj-is it) (python-dunder it "__next__") ())))
-                (if (null? nx) (pair (%py-iter-answer it) ()) (list (lit %py-cursor) nx)))))
+            (%py-open-answer ((%py-meta-dunder v "__iter__"))))
           ((python-io-is v)
             (list (lit %py-cursor)
               (fn (_) (let ((l (python-io-line! v))) (if (null? l) %py-gen-done l)))))
           (#t (pair (elems) ())))))))
+; The source for what an __iter__ answered.  An instance is pulled through its
+; __next__, and one without is refused.  Anything else is opened as itself, so
+; a generator gives one value a step and is left where a break left it, and
+; the list a subclass carries is read live.
+(def %py-open-answer
+  (fn (_ it)
+    (if (python-obj-is it)
+      (let ((nx (python-dunder it "__next__")))
+        (if (null? nx) (%py-iter-answer it) (list (lit %py-cursor) nx)))
+      (%py-iter-open it))))
 ; A LOOP OVER A LIST READS THE LIST AS IT IS AT EACH STEP, as CPython's does:
 ; a store ahead of the loop is seen, an append is reached, and a delete or an
 ; insert moves what the next index finds.  The source is
@@ -2696,10 +2705,10 @@
 ; (a delete, an insert, a sort, a copy made to store) the place is found
 ; again by index.  Once the list runs out the loop holds it no more, so it
 ; stays ended if the list grows after, as CPython's does.
-;   A plain list only: a subclass is read from its elements as they were
-; when the loop started.  A for statement, iter(), a comprehension, enumerate,
-; zip, map and filter all open their source here; `in` and unpacking read
-; the list whole and do not.
+;   A subclass that keeps list's __iter__ is read the same way, through the
+; list it carries (%py-open-answer).  A for statement, iter(), a
+; comprehension, enumerate, zip, map and filter all open their source here;
+; `in` and unpacking read the list whole and do not.
 ; A fresh source starts with Q a stand-in pair whose rest is ELEMS, so the
 ; first step takes the same one-step path as every other.  Pairs are told
 ; apart with same?: eq? compares a pair's first data word, so a copy of the
