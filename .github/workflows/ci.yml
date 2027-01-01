@@ -143,6 +143,7 @@ jobs:
           sparse-checkout: tools/bundle-kit
       - name: Check the card
         run: |
+          make -C .x-lang bundles   # install refuses a pinned bundle not acquired
           make -C .x-lang install PREFIX="$RUNNER_TEMP/x"
           X_BUNDLE_DIR="$PWD/.." BUNDLE=. X="$RUNNER_TEMP/x/bin/x" \
             sh .x-kit/tools/bundle-kit/card.sh
