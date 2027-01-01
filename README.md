@@ -242,6 +242,7 @@ rarely touch the same lines.
 | `calendar` | Python | `stdlib/calendar.py`, on `datetime` |
 | `cmath` | x | `lib/python/cmath.x` |
 | `collections` | x | `lib/python/collections.x` |
+| `contextlib` | Python | `stdlib/contextlib.py` |
 | `copy` | Python | `stdlib/copy.py` |
 | `dataclasses` | Python | `stdlib/dataclasses.py` |
 | `datetime` | Python | `stdlib/datetime.py`, on `time` |
