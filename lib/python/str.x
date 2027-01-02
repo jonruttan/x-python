@@ -53,6 +53,7 @@
 ; only one a NUL can leave through.  See "the writer".
 (module python/core)
 (import x/sys/file)
+(import x/sys/stream)
 
 ; --- the utf-8 codec ---------------------------------------------------------
 ;
@@ -720,7 +721,9 @@
           (%seq (%ps-fill (str->ptr region) bs 0)
                 (File write fd region n)))))))
 
-(def %ps-write-bytes (fn (_ bs) (ps-write-bytes-to 1 bs)))
+; print's output is the one the session is on, as display's is: descriptor 1,
+; or the one a caller has redirected it to (Stream with-fd)
+(def %ps-write-bytes (fn (_ bs) (ps-write-bytes-to (Stream output-fd) bs)))
 
 (def %ps-fill
   (fn (self p bs i)

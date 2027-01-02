@@ -42,6 +42,7 @@
 
 (module python/core)
 (import x/sys/posix)
+(import x/sys/stream)
 ; Catalog fetches, once at load.
 (def %py-repl-cvt (prim-ref (lit convert) (lit to)))
 (import x/core/doors char->int)
@@ -399,7 +400,7 @@
 (def %py-batch-error
   (fn (_ err)
     (let ((text (Str8 append (Str8 append "Error: " (Str8 str err)) "\n")))
-      (File write 2 text (python-byte-len text)))))
+      (File write (Stream error-fd) text (python-byte-len text)))))
 
 (def python-batch
   (fn (_)

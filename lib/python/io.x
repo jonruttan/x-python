@@ -71,6 +71,7 @@
 ; at 0.
 (def %py-io-chunk 8192)
 (import x/core/doors str-make str-byte-ref char->int)
+(import x/sys/stream)
 (def %py-io-file-new
   (fn (_ text? info fd decode reads? writes? at)
     (make-instance %py-io
@@ -825,9 +826,18 @@
         (Err raise (lit value) "I/O operation on uninitialized object" ())
         (rest e)))))
 
+; sys.stdout and sys.stderr name descriptors 1 and 2, and what is written to
+; them goes to the streams the session is on: the top of the output stack and
+; of the error stack (x/sys/stream), which a caller may have pushed a
+; descriptor on.  Any other descriptor is written as it is.
+(def %py-io-live-fd
+  (fn (_ fd)
+    (if (= fd 1) (Stream output-fd) (if (= fd 2) (Stream error-fd) fd))))
+
 (def %py-io-put-text
   (fn (_ fd cps)
-    (if (= fd 1) (python-str-display cps) (ps-write-bytes-to fd (ps-encode cps ())))))
+    (if (= fd 1) (python-str-display cps)
+      (ps-write-bytes-to (%py-io-live-fd fd) (ps-encode cps ())))))
 
 (def %py-io-writable!
   (fn (_ o)
@@ -851,7 +861,7 @@
     (%seq (%py-io-writable! o)
       (if (python-bytes-is b)
         (let ((bs (python-bytes-list b)))
-          (%seq (ps-write-bytes-to (%py-io-row o "%fd") bs)
+          (%seq (ps-write-bytes-to (%py-io-live-fd (%py-io-row o "%fd")) bs)
             (python-length bs)))
         (Err raise (lit type)
           (Str8 append "a bytes-like object is required, not '"
