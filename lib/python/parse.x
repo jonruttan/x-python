@@ -484,7 +484,8 @@
               (#t "'await' outside async function"))
             ()))
            (#t ((fn (_ r)
-                   (pair (list (lit %py-yield-from) (lit %py-gen) (first r)) (rest r)))
+                   (%seq (%set-first! %py-awaits #t)
+                   (pair (list (lit %py-await) (lit %py-gen) (first r)) (rest r))))
                  (%py-postfix (rest toks))))))
         (#t (%py-postfix toks))))
     (match
@@ -774,18 +775,26 @@
         ((eq? (first %py-fn-depth) 0)
           (Err raise (lit syntax) "'yield' outside function" ()))
         ((%py-kw? (if (null? after) () (first after)) "from")
+          (%seq (if (null? (first %py-in-async)) ()
+                  (Err raise (lit syntax) "'yield from' inside async function" ()))
           (let ((r (%py-test (rest after))))
-            (pair (list (lit %py-yield-from) (lit %py-gen) (first r)) (rest r))))
+            (pair (list (lit %py-yield-from) (lit %py-gen) (first r)) (rest r)))))
         ((match
            ((null? after) #t)
            ((eq? (%py-label (first after)) (lit tok-newline)) #t)
            ((%py-op-is? (first after) ")") #t)
            ((%py-op-is? (first after) "=") #t)
            (#t (%py-op-is? (first after) ",")))
-          (pair (list (lit %py-yield) (lit %py-gen) ()) after))
+          (pair (%py-yield-form ()) after))
         (#t
           (let ((r (%py-exprlist after)))
-            (pair (list (lit %py-yield) (lit %py-gen) (first r)) (rest r))))))))
+            (pair (%py-yield-form (first r)) (rest r))))))))
+; a yield in an `async def` gives its value to the program awaiting the async
+; generator, not to the event loop
+(def %py-yield-form
+  (fn (_ v)
+    (list (if (null? (first %py-in-async)) (lit %py-yield) (lit %py-ayield))
+      (lit %py-gen) v)))
 
 ; lambda params: expr -- the def emission's parameter machinery (defaults
 ; let-bound once, optionals on a dotted tail, a registered signature) with
@@ -809,7 +818,11 @@
                  (%py-scoped ps
                    (fn (_)
                      (%py-in-fn
-                       (fn (_) (%py-fn-names ps () () (fn (_) (%py-plain-test (rest sp)))))))))))
+                       ; nor is it an async function's, whatever it stands in
+                       (fn (_)
+                         (%py-async-as ()
+                           (fn (_)
+                             (%py-fn-names ps () () (fn (_) (%py-plain-test (rest sp)))))))))))))
         (%set-first! %py-co outer-co)
         (def names (first sig))
         (def syms (%py-strs->syms names))
@@ -919,23 +932,53 @@
 ; syntax error HERE, where the bracket that bounded it is known.
 ; A GENERATOR EXPRESSION is a comprehension whose action is a yield, wrapped
 ; as a generator body: `(x for x in y)` and the bare `f(x for x in y)`.
+;
+; Its first iterable is opened where the expression stands, when it is made;
+; the rest runs in the body.  With an `async for` or an await in that rest it
+; is an ASYNC generator, and may be one inside a plain function too.
 (def %py-top-for?
   (fn (self toks)
     (match ((eq? toks ()) #f) ((%py-kw? (first toks) "for") #t) (#t (self (rest toks))))))
 (def %py-genexp
   (fn (_ elems)
+    (let ((outer (first %py-in-async)) (awaits (first %py-awaits)))
+      (%set-first! %py-awaits ())
+      (let ((got (%py-async-as #t (fn (_) (%py-genexp-parts elems outer)))))
+        (let ((cls (rest got)) (async? (first %py-awaits)))
+          ; only the first iterable's awaits are the enclosing function's
+          (%set-first! %py-awaits (if (%py-clause-awaits? (first cls)) #t awaits))
+          (list (lit let) (list (list (lit %py-src0) (%py-clause-src (first cls))))
+            (list (if (null? async?) (lit %py-gen-new) (lit %py-agen-new))
+              (list (lit fn) (list (lit _) (lit %py-gen))
+                (list (lit %py-escape)
+                  (list (lit fn) (list (lit _) (lit %py-return))
+                    (list (lit %seq)
+                      (%py-comp-fold
+                        (pair (%py-clause-with-src (first cls) (lit %py-src0)) (rest cls))
+                        (list (if (null? async?) (lit %py-yield) (lit %py-ayield))
+                          (lit %py-gen) (first got)))
+                      ()))))
+              "<genexpr>")))))))
+; the element's form and the clauses
+(def %py-genexp-parts
+  (fn (_ elems outer)
     (let ((r (%py-comp-scoped elems (fn (_) (%py-test elems)))))
-      (if (not (%py-kw? (if (null? (rest r)) () (first (rest r))) "for"))
+      (if (not (%py-for-at? (rest r)))
         (Err raise (lit syntax) "expected for in generator expression" ())
-        (let ((cls (%py-comp-clauses (rest r) ())))
-          (list (lit %py-gen-new)
-            (list (lit fn) (list (lit _) (lit %py-gen))
-              (list (lit %py-escape)
-                (list (lit fn) (list (lit _) (lit %py-return))
-                  (list (lit %seq)
-                    (%py-comp-fold cls (list (lit %py-yield) (lit %py-gen) (first r)))
-                    ()))))
-            "<genexpr>"))))))
+        (pair (first r) (%py-comp-clauses (rest r) () outer))))))
+; a clause begins here: `for`, or `async for`
+(def %py-for-at?
+  (fn (_ toks)
+    (match
+      ((null? toks) #f)
+      ((%py-kw? (first toks) "for") #t)
+      (#t (%py-async-for-at? toks)))))
+(def %py-async-for-at?
+  (fn (_ toks)
+    (match
+      ((not (%py-kw? (first toks) "async")) #f)
+      ((null? (rest toks)) #f)
+      (#t (%py-kw? (first (rest toks)) "for")))))
 
 (def %py-expr-of
   (fn (_ toks)
@@ -1246,28 +1289,68 @@
 ; at a time where the source is one (%py-comp-each).
 (def %py-comp-loop
   (fn (_ tree iter inner)
-    (list (lit %py-comp-each) (list (lit %py-iter-open) iter) (%py-comp-body tree inner))))
+    (list (lit %py-comp-each) iter (%py-comp-body tree inner))))
+(def %py-acomp-loop
+  (fn (_ tree iter inner)
+    (list (lit %py-acomp-each) (lit %py-gen) iter (%py-comp-body tree inner))))
 
-; (for TREE ITER-FORM) and (if COND-FORM), in source order.  The first iterable
+; (for TREE SOURCE-FORM ASYNC? AWAITS?) and (if COND-FORM), in source order.
+; AWAITS? is whether the first clause's iterable holds an await, which is the
+; enclosing function's: OUTER is what %py-in-async is there.  The first iterable
 ; is evaluated in the enclosing scope, as in Python, so it is compiled before the
 ; names the clauses bind are in scope, and every clause after it with them.
 (def %py-comp-clauses ())
 (set! %py-comp-clauses
-  (fn (self toks acc)
+  (fn (self toks acc outer)
     (match
       ((null? toks) (python-reverse acc))
-      ((%py-kw? (first toks) "for")
-        (let ((n (%py-for-target (rest toks))))
-          (let ((it (%py-or-e (rest n))))
-            (let ((more (pair (list (lit for) (first n) (first it)) acc)))
-              (if (null? acc)
-                (%py-comp-scoped toks (fn (_) (self (rest it) more)))
-                (self (rest it) more))))))
+      ((%py-for-at? toks)
+        (let ((async? (%py-async-for-at? toks)))
+          (let ((n (%py-for-target (rest (if async? (rest toks) toks)))))
+            (let ((it (if (null? acc) (%py-first-iter (rest n) outer)
+                        (pair #f (%py-or-e (rest n))))))
+              (if async? (%py-async-comp!) ())
+              (let ((left (rest (rest it)))
+                    (more (pair (list (lit for) (first n)
+                                  (list (if async? (lit %py-aiter) (lit %py-iter-open))
+                                    (first (rest it)))
+                                  async? (first it))
+                            acc)))
+                (if (null? acc)
+                  (%py-comp-scoped toks (fn (_) (self left more outer)))
+                  (self left more outer)))))))
       ((%py-kw? (first toks) "if")
         (let ((c (%py-or-e (rest toks))))
-          (self (rest c) (pair (list (lit if) (first c)) acc))))
+          (self (rest c) (pair (list (lit if) (first c)) acc) outer)))
       (#t
         (Err raise (lit syntax) "unexpected token in comprehension" (first toks))))))
+
+; The first iterable, (AWAITS? FORM . rest), its awaits kept apart.
+(def %py-first-iter
+  (fn (_ toks outer)
+    (let ((seen (first %py-awaits)))
+      (%set-first! %py-awaits ())
+      (let ((it (%py-async-as outer (fn (_) (%py-or-e toks)))))
+        (let ((mine (not (null? (first %py-awaits)))))
+          (%seq (%set-first! %py-awaits seen) (pair mine it)))))))
+; An `async for` clause awaits, so it needs somewhere to.
+(def %py-async-comp!
+  (fn (_)
+    (if (null? (first %py-in-async))
+      (Err raise (lit syntax)
+        "asynchronous comprehension outside of an asynchronous function" ())
+      (%set-first! %py-awaits #t))))
+; the clauses of a list, set or dict comprehension, which runs where it
+; stands, so every await in it is the enclosing function's
+(def %py-comp-clauses-here
+  (fn (_ toks)
+    (let ((cls (%py-comp-clauses toks () (first %py-in-async))))
+      (%seq (if (%py-clause-awaits? (first cls)) (%set-first! %py-awaits #t) ()) cls))))
+(def %py-clause-src (fn (_ c) (first (rest (rest c)))))
+(def %py-clause-async? (fn (_ c) (List ref 3 c)))
+(def %py-clause-awaits? (fn (_ c) (List ref 4 c)))
+(def %py-clause-with-src
+  (fn (_ c src) (pair (first c) (pair (first (rest c)) (pair src (rest (rest (rest c))))))))
 
 ; First clause outermost: front recursion nests them the way they read.
 (def %py-comp-fold ())
@@ -1277,7 +1360,8 @@
       inner
       (let ((c (first clauses)))
         (if (eq? (first c) (lit for))
-          (%py-comp-loop (first (rest c)) (first (rest (rest c)))
+          ((if (%py-clause-async? c) %py-acomp-loop %py-comp-loop)
+            (first (rest c)) (%py-clause-src c)
             (self (rest clauses) inner))
           (list (lit if)
             (list (lit %py-truthy) (first (rest c)))
@@ -1287,9 +1371,9 @@
 (def %py-listcomp
   (fn (_ elems)
     (let ((r (%py-comp-scoped elems (fn (_) (%py-test elems)))))
-      (if (not (%py-kw? (if (null? (rest r)) () (first (rest r))) "for"))
+      (if (not (%py-for-at? (rest r)))
         (Err raise (lit syntax) "expected for in comprehension" ())
-        (let ((cls (%py-comp-clauses (rest r) ())))
+        (let ((cls (%py-comp-clauses-here (rest r))))
           (list (lit let)
             (list (list (lit %py-acc) (list (lit pair) () ())))
             (list (lit %seq)
@@ -1304,9 +1388,9 @@
 (def %py-setcomp
   (fn (_ elems)
     (let ((r (%py-comp-scoped elems (fn (_) (%py-test elems)))))
-      (if (not (%py-kw? (if (null? (rest r)) () (first (rest r))) "for"))
+      (if (not (%py-for-at? (rest r)))
         (Err raise (lit syntax) "expected for in comprehension" ())
-        (let ((cls (%py-comp-clauses (rest r) ())))
+        (let ((cls (%py-comp-clauses-here (rest r))))
           (list (lit let)
             (list (list (lit %py-acc) (list (lit pair) () ())))
             (list (lit %seq)
@@ -1321,9 +1405,9 @@
       (if (not (%py-op-is? (if (null? (rest k)) () (first (rest k))) ":"))
         (Err raise (lit syntax) "expected : in dict comprehension" ())
         (let ((v (%py-comp-scoped elems (fn (_) (%py-test (rest (rest k)))))))
-          (if (not (%py-kw? (if (null? (rest v)) () (first (rest v))) "for"))
+          (if (not (%py-for-at? (rest v)))
             (Err raise (lit syntax) "expected for in comprehension" ())
-            (let ((cls (%py-comp-clauses (rest v) ())))
+            (let ((cls (%py-comp-clauses-here (rest v))))
               (list (lit let)
                 (list (list (lit %py-acc) (list (lit %py-mkdict))))
                 (list (lit %seq)
@@ -1778,6 +1862,8 @@
         (list "StopAsyncIteration" (lit %py-exc-StopAsyncIteration))
         (list "GeneratorExit"  (lit %py-exc-GeneratorExit))
         (list "next"           (lit %py-next))
+        (list "aiter"          (lit %py-builtin-aiter))
+        (list "anext"          (lit %py-builtin-anext))
         (list "sum"            (lit %py-builtin-sum))
         (list "map"            (lit %py-cls-map))
         (list "zip"            (lit %py-cls-zip))
@@ -1879,9 +1965,21 @@
 ; not yield; the flag says so to the def about to be parsed, and the def
 ; clears it before parsing its own body so a plain def nested inside an
 ; async one is still a plain def.  %py-in-async is what `async for` and
-; `async with` require, and what makes either a SyntaxError outside one.
+; `async with` require, and what makes either a SyntaxError outside one; in an
+; async GENERATOR, an `async def` with a yield, it is `agen`, and `return`
+; takes no value there.
 (def %py-async-def (pair () ()))
 (def %py-in-async (pair () ()))
+; run THUNK with %py-in-async as ON
+(def %py-async-as
+  (fn (_ on thunk)
+    (let ((outer (first %py-in-async)))
+      (%set-first! %py-in-async on)
+      (let ((r (guard (e (%seq (%set-first! %py-in-async outer) (error e))) (thunk))))
+        (%seq (%set-first! %py-in-async outer) r)))))
+; Set by an await, and by an `async for` in a comprehension: a generator
+; expression holding one is an async generator (%py-genexp).
+(def %py-awaits (pair () ()))
 
 ; `async def` is a def that makes a coroutine.  Every place that reads a def
 ; -- a statement, a decorated one, a method, a decorated method -- reads this
@@ -2963,7 +3061,9 @@
             (match
               ((%py-kw? nx "def") (%py-def (rest (%py-async-strip toks))))
               ((null? (first %py-in-async))
-                (Err raise (lit syntax) "async for and async with need an async function" ()))
+                (Err raise (lit syntax)
+                  (if (%py-kw? nx "with") "'async with' outside async function"
+                    "'async for' outside async function") ()))
               ((%py-kw? nx "for") (%py-async-for (rest (rest toks))))
               ((%py-kw? nx "with") (%py-async-with (rest (rest toks))))
               (#t (Err raise (lit syntax) "expected def, for or with after async" ())))))
@@ -3009,8 +3109,11 @@
                     (if (eq? (%py-label nxt) (lit tok-newline)) #t
                       (%py-block? nxt)))
                 (pair (list (lit %py-return) ()) (rest toks))
+                (%seq (if (eq? (first %py-in-async) (lit agen))
+                        (Err raise (lit syntax) "'return' with value in async generator" ())
+                        ())
                 (let ((r (%py-exprlist (rest toks))))
-                  (pair (list (lit %py-return) (first r)) (rest r)))))))
+                  (pair (list (lit %py-return) (first r)) (rest r))))))))
         ((%py-kw? t "pass") (pair () (rest toks)))
         ; a bare annotation's name in a function (%py-annotations)
         ((%py-kw? t "%local") (pair () (rest (rest toks))))
@@ -3304,15 +3407,7 @@
                       (list (lit fn) (list (lit self) (lit %py-ait))
                         (list (lit let)
                           (list (list (lit %py-item)
-                                  (list (lit guard)
-                                    (list (lit %py-ae)
-                                      (list (lit if)
-                                        (list (lit %py-exc-match) (lit %py-ae)
-                                          (lit %py-exc-StopAsyncIteration))
-                                        (lit %py-gen-done)
-                                        (list (lit error) (lit %py-ae))))
-                                    (list (lit %py-yield-from) (lit %py-gen)
-                                      (list (lit %py-anext-co) (lit %py-ait))))))
+                                  (list (lit %py-async-pull) (lit %py-gen) (lit %py-ait))))
                           (list (lit if) (list (lit same?) (lit %py-item) (lit %py-gen-done))
                             ()
                             (list (lit %seq)
@@ -4577,7 +4672,9 @@
             (def %py-async-me (pair (first %py-async-def) ()))
             (def %py-async-outer (first %py-in-async))
             (%set-first! %py-async-def ())
-            (%set-first! %py-in-async (first %py-async-me))
+            (def yields? (%py-has-yield? (%py-block-contents after) #f))
+            (%set-first! %py-in-async
+              (if (null? (first %py-async-me)) () (if yields? (lit agen) #t)))
             (let ((outer-self (first %py-current-self)) (outer-frame (first %py-frame-name))
                   (outer-qual (first %py-qual-prefix))
                   (outer-co (first %py-co)) (co (%py-co-open)) (def-line (first %py-cur-line))
@@ -4642,8 +4739,11 @@
                       (list (lit %py-framed) (%py-val name) (%py-parse-file-now)
                         (list (lit fn) (list (lit _)) form))))
                   (def inner
-                    (if (if (first %py-async-me) #t (%py-has-yield? (%py-block-contents after) #f))
-                      (list (lit %py-gen-new)
+                    (if (if (first %py-async-me) #t yields?)
+                      (list (match
+                              ((null? (first %py-async-me)) (lit %py-gen-new))
+                              (yields? (lit %py-agen-new))
+                              (#t (lit %py-coro-new)))
                         (list (lit fn) (list (lit _) (lit %py-gen))
                           (framed
                             (list (lit %py-escape)
@@ -5257,6 +5357,8 @@
     (%set-first! %py-free-names ())
     (%set-first! %py-bound-now ())
     (%set-first! %py-fn-depth 0)
+    (%set-first! %py-in-async ())
+    (%set-first! %py-awaits ())
     (def %targets (%py-dedupe () (%py-syms-only (%py-assign-targets %toks ())) ()))
     (%set-first! %py-module-names %targets)
     (%py-parse-gap!)

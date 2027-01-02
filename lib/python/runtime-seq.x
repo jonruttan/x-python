@@ -717,7 +717,7 @@
       ((python-bytes-is v)
         (python-bytes-list v))
       ; a generator runs to its end; every consumer here wants the whole list
-      ((%py-gen-is v) (%py-gen-drain v ()))
+      ((%py-gen-is v) (%py-gen-drain (%py-gen-iterable! v) ()))
       ((%py-it-is v) (%py-steps-drain (fn (_) (%py-iter-pull! v)) ()))
       ; A CALLER MAY NAME ITSELF IN THE REFUSAL.  "'int' object is not
       ; iterable" says nothing about what was being attempted; `','.join(5)`

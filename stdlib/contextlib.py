@@ -7,8 +7,7 @@ exit stacks, and the abstract classes that say what a context manager is.
 Where it differs from CPython: there is no abc module here yet, so the two
 abstract classes answer isinstance() and issubclass() and refuse to be
 instantiated by themselves, but have no register(), and they take no type
-arguments.  asynccontextmanager is written but needs async generators, which
-this runtime does not have yet.
+arguments.
 
 @author [Jon Ruttan](jonruttan@gmail.com)
 @copyright 2026 Jon Ruttan

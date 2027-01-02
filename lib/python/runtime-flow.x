@@ -681,33 +681,143 @@
 (def %py-aenter
   (fn (_ g m)
     (%seq (%py-ctx-method m "__aexit__")
-      (%py-yield-from g ((%py-ctx-method m "__aenter__"))))))
+      (%py-await g ((%py-ctx-method m "__aenter__"))))))
 
 (def %py-awith-normal
-  (fn (_ g m) (%seq (%py-yield-from g ((%py-ctx-method m "__aexit__") () () ())) ())))
+  (fn (_ g m) (%seq (%py-await g ((%py-ctx-method m "__aexit__") () () ())) ())))
 
 (def %py-awith-exc
   (fn (_ g m e name file)
     (%py-passing e name file
       (fn (_)
         (%py-truthy
-          (%py-yield-from g (%py-exit-with (%py-ctx-method m "__aexit__") e)))))))
+          (%py-await g (%py-exit-with (%py-ctx-method m "__aexit__") e)))))))
 
 ; `async for` asks __aiter__ for the iterator and awaits each __anext__ until
 ; it raises StopAsyncIteration.
 (def %py-aiter
   (fn (_ v)
-    (if (not (python-obj-is v))
-      (Err raise (lit type) "async for requires an object with __aiter__" ())
-      (let ((f (python-dunder v "__aiter__")))
-        (if (null? f) (Err raise (lit type) "async for requires an object with __aiter__" ()) (f))))))
-
-(def %py-anext-co
+    (if (%py-agen-is v)
+      v
+      (let ((f (%py-dunder-or-nil v "__aiter__")))
+        (if (null? f)
+          (%py-async-for-refused "requires an object with __aiter__ method, got " v)
+          (%py-aiter-made (f)))))))
+(def %py-aiter-made
   (fn (_ it)
-    (let ((f (python-dunder it "__anext__")))
-      (if (null? f)
-        (Err raise (lit type) "async for requires an object with __anext__" ())
-        (f)))))
+    (if (%py-has-anext? it)
+      it
+      (%py-async-for-refused
+        "received an object from __aiter__ that does not implement __anext__: " it))))
+(def %py-async-for-refused
+  (fn (_ what v)
+    (Err raise (lit type)
+      (Str8 append "'async for' " (Str8 append what (%py-type-name v))) ())))
+(def %py-dunder-or-nil
+  (fn (_ v name) (if (python-obj-is v) (python-dunder v name) ())))
+(def %py-has-anext?
+  (fn (_ v) (if (%py-agen-is v) #t (not (null? (%py-dunder-or-nil v "__anext__"))))))
+
+; The next item of an async iterator, awaited in the generator G, or
+; %py-gen-done at its end.  An async generator is driven from here, with no
+; awaitable made for the step.
+(def %py-async-pull
+  (fn (_ g it)
+    (python-gc-tick!)
+    (if (%py-agen-is it)
+      (%py-agen-next g it)
+      (guard (e (if (%py-exc-match e %py-exc-StopAsyncIteration) %py-gen-done (error e)))
+        (%py-await-item g ((python-dunder it "__anext__")))))))
+(def %py-await-item
+  (fn (_ g v)
+    (if (%py-awaitable? v)
+      (%py-await g v)
+      (%py-async-for-refused "received an invalid object from __anext__: " v))))
+; `async for` in a comprehension: F on each item
+(def %py-acomp-each
+  (fn (self g it f)
+    (%py-acomp-step self g it f (%py-async-pull g it))))
+(def %py-acomp-step
+  (fn (_ go g it f v)
+    (match
+      ((same? v %py-gen-done) ())
+      (#t (%seq (f v) (go g it f))))))
+
+; `await v`: a coroutine is delegated to, and an object through the iterator
+; its __await__ answers.  A plain generator is let through, since
+; types.coroutine leaves no mark on the ones it makes awaitable.
+(def %py-awaitable?
+  (fn (_ v)
+    (if (%py-gen-is v) #t (not (null? (%py-dunder-or-nil v "__await__"))))))
+(def %py-await
+  (fn (_ g v)
+    (if (%py-gen-is v)
+      (%py-yield-from g v)
+      (let ((f (%py-dunder-or-nil v "__await__")))
+        (if (null? f)
+          (Err raise (lit type)
+            (Str8 append "'" (Str8 append (%py-type-name v) "' object can't be awaited")) ())
+          (%py-yield-from g (%py-await-iter (f))))))))
+(def %py-await-iter
+  (fn (_ it)
+    (match
+      ((%py-coro-is it) (Err raise (lit type) "__await__() returned a coroutine" ()))
+      ((%py-gen-is it) it)
+      ((%py-it-is it) it)
+      ((not (null? (%py-dunder-or-nil it "__next__"))) it)
+      (#t
+        (Err raise (lit type)
+          (Str8 append "__await__() returned non-iterator of type '"
+            (Str8 append (%py-type-name it) "'")) ())))))
+
+; aiter(x) and anext(it[, default]).  anext's answer is the iterator's own
+; awaitable, and with a default one that gives it where the iterator has ended.
+(def %py-builtin-aiter
+  (fn (_ . a)
+    (if (= (python-length a) 1)
+      (%py-aiter-of (first a))
+      (Err raise (lit type)
+        (Str8 append "aiter() takes exactly one argument ("
+          (Str8 append (python-str (python-length a)) " given)")) ()))))
+(def %py-aiter-of
+  (fn (_ v)
+    (if (%py-agen-is v)
+      v
+      (let ((f (%py-dunder-or-nil v "__aiter__")))
+        (if (null? f)
+          (%py-not-async v "' object is not an async iterable")
+          (let ((it (f)))
+            (if (%py-has-anext? it)
+              it
+              (Err raise (lit type)
+                (Str8 append "aiter() returned not an async iterator of type '"
+                  (Str8 append (%py-type-name it) "'")) ()))))))))
+(def %py-not-async
+  (fn (_ v what)
+    (Err raise (lit type) (Str8 append "'" (Str8 append (%py-type-name v) what)) ())))
+(def %py-builtin-anext
+  (fn (_ . a)
+    (let ((n (python-length a)))
+      (match
+        ((= n 0) (Err raise (lit type) "anext expected at least 1 argument, got 0" ()))
+        ((> n 2)
+          (Err raise (lit type)
+            (Str8 append "anext expected at most 2 arguments, got " (python-str n)) ()))
+        ((= n 1) (%py-anext-of (first a)))
+        (#t (%py-anext-or (%py-anext-of (first a)) (first (rest a))))))))
+(def %py-anext-of
+  (fn (_ it)
+    (if (%py-agen-is it)
+      (%py-agen-asend it ())
+      (let ((f (%py-dunder-or-nil it "__anext__")))
+        (if (null? f) (%py-not-async it "' object is not an async iterator") (f))))))
+(def %py-anext-or
+  (fn (_ aw dflt)
+    (%py-gen-make
+      (fn (_ h)
+        (guard (e (if (%py-exc-match e %py-exc-StopAsyncIteration) dflt (error e)))
+          (%py-await h aw)))
+      "anext" %py-kind-anext)))
 
 ; the body raised: __exit__(type, value, traceback), and a truthy answer
 ; swallows it
@@ -1099,6 +1209,8 @@
         (pair "BuiltinMethodType" %py-cls-builtin-function)
         (pair "MethodType" %py-cls-method)
         (pair "GeneratorType" %py-cls-generator)
+        (pair "CoroutineType" %py-cls-coroutine)
+        (pair "AsyncGeneratorType" %py-cls-async-generator)
         (pair "ModuleType" %py-cls-module)
         (pair "SimpleNamespace" python-cls-SimpleNamespace)
         (pair "coroutine" (python-sig! (fn (_ f) f) "coroutine" (list "func") 1 #f))))))
@@ -2307,6 +2419,16 @@
 ; belongs to the body, not to whoever is driving it, so it rides in the state
 ; across the suspension instead of sitting on the caller's stack.
 (def %py-gen-winds  (fn (_ g) (List ref 5 (%py-gen-state g))))
+(def %py-gen-kind   (fn (_ g) (List ref 6 (%py-gen-state g))))
+(def %py-gen-words  (fn (_ g) (first (rest (rest (%py-gen-kind g))))))
+(def %py-coro-is
+  (fn (_ v) (if (%py-gen-is v) (eq? (first (%py-gen-kind v)) (lit coroutine)) #f)))
+; a coroutine shares a generator's machinery and is no iterable
+(def %py-gen-iterable!
+  (fn (_ g)
+    (if (%py-coro-is g)
+      (Err raise (lit type) "'coroutine' object is not iterable" ())
+      g)))
 (def %py-gen-set-gk!     (fn (_ g k) (%set-first! (rest (rest (%py-gen-state g))) k)))
 (def %py-gen-set-ck!     (fn (_ g k) (%set-first! (rest (rest (rest (%py-gen-state g)))) k)))
 (def %py-gen-set-status! (fn (_ g s) (%set-first! (rest (rest (rest (rest (%py-gen-state g))))) s)))
@@ -2427,26 +2549,46 @@
         (first (rest msg))))))
 
 ; A StopIteration raised in the body would read as the generator's own end, so
-; it leaves as the cause of a RuntimeError.
+; it leaves as the cause of a RuntimeError; and in an async generator's body a
+; StopAsyncIteration would, so it does too.
 (def %py-gen-raised
-  (fn (_ e)
-    (if (%py-exc-match e %py-exc-StopIteration)
-      (let ((stop (%py-exc-instance-of e))
-            (inst (python-instantiate %py-exc-RuntimeError
-                    (list (python-str-of-x "generator raised StopIteration")))))
-        (%seq (%py-setattr inst "__cause__" stop)
-          (%seq (%py-setattr inst "__suppress_context__" #t)
-            (%seq (%py-context-store! inst stop) inst))))
-      e)))
+  (fn (_ g e)
+    (match
+      ((%py-exc-match e %py-exc-StopIteration) (%py-gen-stop-raised g e " raised StopIteration"))
+      ((not (eq? (first (%py-gen-kind g)) (lit agen))) e)
+      ((%py-exc-match e %py-exc-StopAsyncIteration)
+        (%py-gen-stop-raised g e " raised StopAsyncIteration"))
+      (#t e))))
+(def %py-gen-stop-raised
+  (fn (_ g e what)
+    (let ((stop (%py-exc-instance-of e))
+          (inst (python-instantiate %py-exc-RuntimeError
+                  (list (python-str-of-x (Str8 append (%py-gen-words g) what))))))
+      (%seq (%py-setattr inst "__cause__" stop)
+        (%seq (%py-setattr inst "__suppress_context__" #t)
+          (%seq (%py-context-store! inst stop) inst))))))
 ; First entry: run the body to its end under the forwarding guard.
 (def %py-gen-run
   (fn (_ g)
     (guard (e
              (%py-gen-set-status! g (lit done))
-             ((%py-gen-ck g) (list (lit raise) (%py-gen-raised e))))
+             ((%py-gen-ck g) (list (lit raise) (%py-gen-raised g e))))
       (let ((rv ((%py-gen-body g) g)))
         (%py-gen-set-status! g (lit done))
         ((%py-gen-ck g) (list (lit return) rv))))))
+
+; What a generator that has ended answers.  Only a plain one may be asked
+; again: a coroutine, or an async generator's awaitable, is awaited once.
+(def %py-gen-over
+  (fn (_ g label v)
+    (match
+      ((not (eq? (first (%py-gen-kind g)) (lit generator)))
+        (python-raise
+          (python-instantiate %py-exc-RuntimeError
+            (list (python-str-of-x
+                    (Str8 append "cannot reuse already awaited " (%py-gen-words g)))))))
+      ((eq? label (lit throw)) (%py-raise-thrown v))
+      (#t (python-raise-stop ())))))
 
 ; The caller's side: label is send or throw; answers the yielded value, or
 ; raises StopIteration (with the return value) or the body's exception.
@@ -2454,12 +2596,13 @@
   (fn (_ g label v)
     (def st (%py-gen-status g))
     (if (eq? st (lit done))
-      (if (eq? label (lit throw)) (%py-raise-thrown v) (python-raise-stop ()))
+      (%py-gen-over g label v)
     (if (eq? st (lit running))
-      (Err raise (lit value) "generator already executing" ())
+      (Err raise (lit value) (Str8 append (%py-gen-words g) " already executing") ())
       (do
         (if (if (eq? st (lit created)) (if (eq? label (lit send)) (not (null? v)) #f) #f)
-          (Err raise (lit type) "can't send non-None value to a just-started generator" ())
+          (Err raise (lit type)
+            (Str8 append "can't send non-None value to a just-started " (%py-gen-words g)) ())
           ())
         (if (if (eq? st (lit created)) (eq? label (lit throw)) #f)
           (do (%py-gen-set-status! g (lit done)) (%py-raise-thrown v))
@@ -2512,11 +2655,20 @@
                     ()
                     (error e)))
           (%py-gen-resume g (lit throw) (python-instantiate %py-exc-GeneratorExit ()))
-          (error (python-instantiate %py-exc-RuntimeError (list "generator ignored GeneratorExit"))))))))
+          (error (python-instantiate %py-exc-RuntimeError
+                   (list (python-str-of-x
+                           (Str8 append (%py-gen-words g) " ignored GeneratorExit"))))))))))
 
+; A coroutine has __await__ where a generator has __iter__ and __next__, and an
+; async generator's awaitables have all three.
 (def %py-gen-attr
   (fn (_ g name)
     (match
+      ((if (%py-coro-is g) (if (Str8 =? name "__next__") #t (Str8 =? name "__iter__")) #f)
+        (%py-gen-no-attr g name))
+      ((if (Str8 =? name "__await__")
+         (not (eq? (first (%py-gen-kind g)) (lit generator))) #f)
+        (fn (_) g))
       ((Str8 =? name "__next__") (fn (_) (%py-gen-resume g (lit send) ())))
       ((Str8 =? name "send") (fn (_ v) (%py-gen-resume g (lit send) v)))
       ((Str8 =? name "throw")
@@ -2529,9 +2681,124 @@
       ((Str8 =? name "close") (fn (_) (%py-gen-close g)))
       ((Str8 =? name "__iter__") (fn (_) g))
       ((Str8 =? name "__name__") (python-str-of-x (%py-gen-name g)))
+      (#t (%py-gen-no-attr g name)))))
+(def %py-gen-no-attr
+  (fn (_ g name)
+    (Err raise (lit attribute)
+      (Str8 append "'"
+        (Str8 append (%py-type-name g)
+          (Str8 append "' object has no attribute '" (Str8 append name "'"))))
+      ())))
+
+; --- async generators ----------------------------------------------------------
+; The body runs in a generator of its own (python/types.x, PY-AGEN).  Each
+; method answers an AWAITABLE, a generator that drives the body when it is
+; awaited: what the body's own awaits hand up it hands up in turn, and the
+; body's next `yield` is what awaiting it gives.
+
+; the body's side of `yield v` in an async generator
+(def %py-agen-mark (list (lit %py-agen-mark)))
+(def %py-ayield (fn (_ g v) (%py-yield g (list %py-agen-mark v))))
+(def %py-agen-item? (fn (_ r) (if (pair? r) (same? (first r) %py-agen-mark) #f)))
+
+; Drive A's body from inside the generator H until it yields, and answer what
+; it yielded, or %py-gen-done where the body ended.
+(def %py-agen-drive
+  (fn (_ h a label v)
+    (%py-agen-busy! a #t)
+    (%py-agen-driven %py-agen-driven h a (%py-agen-resume a label v))))
+(def %py-agen-driven
+  (fn (_ go h a r)
+    (match
+      ((same? r %py-gen-done) r)
+      ((%py-agen-item? r) (%seq (%py-agen-busy! a #f) (first (rest r))))
       (#t
-        (Err raise (lit attribute)
-          (Str8 append (Str8 append "'generator' object has no attribute '" name) "'") ())))))
+        (let ((down (%py-yield-raw h r)))
+          (go go h a (%py-agen-resume a (first down) (first (rest down)))))))))
+(def %py-agen-resume
+  (fn (_ a label v)
+    (guard (e
+             (%py-agen-busy! a #f)
+             (if (%py-exc-match e %py-exc-StopIteration) %py-gen-done (error e)))
+      (%py-gen-resume (%py-agen-gen a) label v))))
+(def %py-agen-over?
+  (fn (_ a) (eq? (%py-gen-status (%py-agen-gen a)) (lit done))))
+; one awaitable at a time may drive the body
+(def %py-agen-free!
+  (fn (_ a who)
+    (if (%py-agen-busy? a)
+      (python-raise
+        (python-instantiate %py-exc-RuntimeError
+          (list (python-str-of-x
+                  (Str8 append who "(): asynchronous generator is already running")))))
+      ())))
+
+; the next item for `async for`, driven in the loop's own coroutine
+(def %py-agen-next
+  (fn (_ h a)
+    (%seq (%py-agen-free! a "anext")
+      (if (%py-agen-over? a) %py-gen-done (%py-agen-drive h a (lit send) ())))))
+(def %py-agen-item-or-stop
+  (fn (_ r)
+    (if (same? r %py-gen-done)
+      (error (python-instantiate %py-exc-StopAsyncIteration ()))
+      r)))
+(def %py-agen-asend
+  (fn (_ a v)
+    (%py-gen-make
+      (fn (_ h)
+        (%seq (%py-agen-free! a "anext")
+          (%py-agen-item-or-stop
+            (if (%py-agen-over? a) %py-gen-done (%py-agen-drive h a (lit send) v)))))
+      "asend" %py-kind-asend)))
+(def %py-agen-athrow
+  (fn (_ a e)
+    (%py-gen-make
+      (fn (_ h)
+        (%seq (%py-agen-free! a "athrow")
+          (if (%py-agen-over? a)
+            ()
+            (%py-agen-item-or-stop (%py-agen-drive h a (lit throw) e)))))
+      "athrow" %py-kind-athrow)))
+(def %py-agen-aclose
+  (fn (_ a)
+    (%py-gen-make
+      (fn (_ h)
+        (%seq (%py-agen-free! a "aclose")
+          (match
+            ((%py-agen-over? a) ())
+            ((eq? (%py-gen-status (%py-agen-gen a)) (lit created))
+              (%seq (%py-gen-set-status! (%py-agen-gen a) (lit done)) ()))
+            (#t (%py-agen-closed a (%py-agen-exit h a))))))
+      "aclose" %py-kind-athrow)))
+(def %py-agen-exit
+  (fn (_ h a)
+    (guard (e (if (%py-exc-match e %py-exc-GeneratorExit) %py-gen-done (error e)))
+      (%py-agen-drive h a (lit throw) (python-instantiate %py-exc-GeneratorExit ())))))
+(def %py-agen-closed
+  (fn (_ a r)
+    (if (same? r %py-gen-done)
+      ()
+      (%seq (%py-gen-set-status! (%py-agen-gen a) (lit done))
+        (python-raise
+          (python-instantiate %py-exc-RuntimeError
+            (list (python-str-of-x "async generator ignored GeneratorExit"))))))))
+
+(def %py-agen-attr
+  (fn (_ a name)
+    (match
+      ((Str8 =? name "__aiter__") (fn (_) a))
+      ((Str8 =? name "__anext__") (fn (_) (%py-agen-asend a ())))
+      ((Str8 =? name "asend") (fn (_ v) (%py-agen-asend a v)))
+      ((Str8 =? name "athrow")
+        (fn (_ e . more)
+          (%py-agen-athrow a
+            (if (if (null? more) #t (if (null? (rest more)) (null? (first more)) #f)) e
+              (%py-exc-instance-by e more #t)))))
+      ((Str8 =? name "aclose") (fn (_) (%py-agen-aclose a)))
+      ((Str8 =? name "ag_running") (%py-agen-busy? a))
+      ((Str8 =? name "__name__") (python-str-of-x (%py-gen-name (%py-agen-gen a))))
+      (#t (%py-gen-no-attr a name)))))
 ; a builtin iterator's own attributes: __next__ and __iter__
 (def %py-it-attr
   (fn (_ it name)
@@ -2731,7 +2998,8 @@
     (def pull
       (fn (_)
         (match
-          ((%py-gen-is it) (%py-gen-resume it (lit send) ()))
+          ((%py-gen-is it)
+            (if (%py-coro-is it) (%py-not-iterator it) (%py-gen-resume it (lit send) ())))
           ((%py-it-is it) (%py-it-answer ((%py-it-step it))))
           ; a stream is its own iterator, over its lines
           ((python-io-is it)
@@ -2760,7 +3028,8 @@
 (def %py-iter
   (fn (_ v)
     (match
-      ((if (%py-gen-is v) #t (%py-it-is v)) v)
+      ((%py-gen-is v) (%py-gen-iterable! v))
+      ((%py-it-is v) v)
       ((python-io-is v) v)
       ((if (python-obj-is v) (not (null? (python-dunder v "__iter__"))) #f)
         (%py-iter-made ((python-dunder v "__iter__"))))
@@ -2791,7 +3060,7 @@
   (fn (_ v . who)
     (def elems
       (fn (_) (if (null? who) (python-iter-elems v) (python-iter-elems v (first who)))))
-    (if (if (%py-gen-is v) #t (%py-it-is v)) v
+    (if (if (%py-gen-is v) #t (%py-it-is v)) (%py-gen-iterable! v)
       (if (python-obj-is v)
         ; an object with __iter__ whose iterator has __next__ is pulled a
         ; step at a time too, so a __next__ that prints or raises does so
