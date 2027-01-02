@@ -853,10 +853,24 @@
 ; control back and forth (runtime.x owns the protocol), a status, and the
 ; cleanup a suspended body still owes -- its own wind stack, which rides here
 ; across a suspension rather than on the stack of whoever is driving it.
-; The state is a mutable list: (body name k-gen k-caller status winds).
+; The state is a mutable list: (body name k-gen k-caller status winds kind).
+;
+; A KIND is what the same machinery is to the program: a generator, a
+; coroutine, the body of an async generator, or one of the awaitables an async
+; generator's methods answer.  It is (KIND CLASS-NAME WORDS): the name of its
+; class, and what its errors call it.
+(def %py-kind-gen (list (lit generator) "generator" "generator"))
+(def %py-kind-coro (list (lit coroutine) "coroutine" "coroutine"))
+(def %py-kind-agen (list (lit agen) "async_generator" "async generator"))
+(def %py-kind-asend (list (lit asend) "async_generator_asend" "__anext__()/asend()"))
+(def %py-kind-athrow (list (lit athrow) "async_generator_athrow" "aclose()/athrow()"))
+(def %py-kind-anext (list (lit anext) "anext_awaitable" "anext()"))
 (def %py-gen ())
-(def %py-gen-new
-  (fn (_ body name) (make-instance %py-gen (list body name () () (lit created) ()))))
+(def %py-gen-make
+  (fn (_ body name kind)
+    (make-instance %py-gen (list body name () () (lit created) () kind))))
+(def %py-gen-new (fn (_ body name) (%py-gen-make body name %py-kind-gen)))
+(def %py-coro-new (fn (_ body name) (%py-gen-make body name %py-kind-coro)))
 (def %py-gen-is (fn (_ v) (type? v %py-gen)))
 (def %py-gen-state (fn (_ g) (first g)))
 (set! %py-gen
@@ -864,7 +878,31 @@
     "PY-GEN"
     (list
       (pair (lit write)
-        (fn (_ self) (display "<generator object " (List ref 1 (first self)) ">"))))))
+        (fn (_ self)
+          (display "<" (first (rest (List ref 6 (first self)))) " object "
+            (List ref 1 (first self)) ">"))))))
+
+; --- PY-AGEN -----------------------------------------------------------------
+; An async generator is the generator its body runs in and whether one of its
+; awaitables is driving it now.  Two things come out of that body: what an
+; `await` in it hands the event loop, which passes through as it is, and what
+; a `yield` in it hands the program, which is wrapped (%py-ayield) so the
+; driver can tell the two apart.
+(def %py-agen ())
+(def %py-agen-new
+  (fn (_ body name)
+    (make-instance %py-agen (list (%py-gen-make body name %py-kind-agen) #f))))
+(def %py-agen-is (fn (_ v) (type? v %py-agen)))
+(def %py-agen-gen (fn (_ a) (first (first a))))
+(def %py-agen-busy? (fn (_ a) (first (rest (first a)))))
+(def %py-agen-busy! (fn (_ a on) (%set-first! (rest (first a)) on)))
+(set! %py-agen
+  (make-type
+    "PY-AGEN"
+    (list
+      (pair (lit write)
+        (fn (_ self)
+          (display "<async_generator object " (List ref 1 (first (%py-agen-gen self))) ">"))))))
 
 ; --- PY-ITER -----------------------------------------------------------------
 ; A builtin iterator -- zip, map, enumerate, filter -- as its step and its

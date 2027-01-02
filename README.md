@@ -31,9 +31,9 @@ statements, scope, the operator protocol, exact integers, floats and complex
 numbers, `str` and its methods, f-strings and `%` formatting, `bytes`,
 `bytearray` and `memoryview`, lists, tuples, dicts and sets, slicing,
 comprehensions, functions, keyword arguments and decorators, generators and
-`yield from`, classes with multiple bases, `super`, descriptors and the
-special-method hooks, exceptions, `with`, `import`, `eval` and `exec`, and
-the interactive session.
+`yield from`, coroutines and async generators, classes with multiple bases,
+`super`, descriptors and the special-method hooks, exceptions, `with`,
+`import`, `eval` and `exec`, and the interactive session.
 
 **The conformance suite**: 592 of 646 cases pass (last recorded 2026-10-17).
 Each case is a whole Python program from MicroPython's test corpus, compared

@@ -46,7 +46,7 @@
         "Ellipsis" "eval" "exec" "compile" "dir" "globals" "locals" "vars" "chr"
         "ord" "StopIteration" "StopAsyncIteration" "GeneratorExit" "next" "sum"
         "map" "zip" "all" "any" "sorted" "iter" "set" "frozenset" "bin" "hex"
-        "oct" "divmod" "callable" "__import__" "__build_class__" "id" "getattr"
+        "oct" "divmod" "aiter" "anext" "callable" "__import__" "__build_class__" "id" "getattr"
         "setattr" "delattr" "issubclass" "enumerate" "filter" "reversed"
         "SystemExit" "BaseException" "Exception" "ImportError"
         "ModuleNotFoundError" "OSError" "FileNotFoundError" "PermissionError"

@@ -1135,6 +1135,31 @@
     "builtin_function_or_method"))
 (def %py-cls-generator
   (python-class-new "generator" python-cls-object (list (pair "%final" #t)) "generator"))
+(def %py-cls-coroutine
+  (python-class-new "coroutine" python-cls-object (list (pair "%final" #t)) "coroutine"))
+(def %py-cls-async-generator
+  (python-class-new "async_generator" python-cls-object (list (pair "%final" #t))
+    "async_generator"))
+; the awaitables an async generator's methods and anext() answer
+(def %py-cls-agen-asend
+  (python-class-new "async_generator_asend" python-cls-object (list (pair "%final" #t))
+    "async_generator_asend"))
+(def %py-cls-agen-athrow
+  (python-class-new "async_generator_athrow" python-cls-object (list (pair "%final" #t))
+    "async_generator_athrow"))
+(def %py-cls-anext-awaitable
+  (python-class-new "anext_awaitable" python-cls-object (list (pair "%final" #t))
+    "anext_awaitable"))
+(def %py-gen-class
+  (fn (_ g)
+    (let ((k (first (%py-gen-kind g))))
+      (match
+        ((eq? k (lit generator)) %py-cls-generator)
+        ((eq? k (lit coroutine)) %py-cls-coroutine)
+        ((eq? k (lit asend)) %py-cls-agen-asend)
+        ((eq? k (lit athrow)) %py-cls-agen-athrow)
+        ((eq? k (lit anext)) %py-cls-anext-awaitable)
+        (#t %py-cls-async-generator)))))
 ; types.MethodType(f, obj) binds f to obj, as an attribute read does
 (def %py-cls-method
   (python-class-new "method" python-cls-object
@@ -1387,7 +1412,8 @@
       ((%py-mod-is v) %py-cls-module)
       ((%py-code-is v) %py-cls-code)
       ((%py-class-is v) (%py-meta-of v))
-      ((%py-gen-is v) %py-cls-generator)
+      ((%py-gen-is v) (%py-gen-class v))
+      ((%py-agen-is v) %py-cls-async-generator)
       ((%py-it-is v) (%py-it-class v))
       ((%py-bound-is v) %py-cls-method)
       ((%py-fn-is v) (if (%py-user-fn? v) %py-cls-function %py-cls-builtin-function))

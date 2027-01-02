@@ -67,6 +67,7 @@
       ((python-set-is obj) (%py-set-attr obj name))
       ((python-tuple-is obj) (%py-tuple-attr obj name))
       ((%py-gen-is obj) (%py-gen-attr obj name))
+      ((%py-agen-is obj) (%py-agen-attr obj name))
       ((%py-it-is obj) (%py-it-attr obj name))
       ((%py-bound-is obj) (%py-bound-attr obj name))
       ((%py-super-is obj) (%py-super-attr obj name))

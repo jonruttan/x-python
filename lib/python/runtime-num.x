@@ -1140,6 +1140,7 @@
               (if (null? es) acc (self (rest es) (pair (first (first es)) acc)))))
           (python-in-walk a (keys (python-dict-entries b) ()))))
       ((%py-range-is b) (%py-range-has? b a))
+      ((%py-coro-is b) (Err raise (lit type) (%py-in-refusal b) ()))
       ((if (%py-gen-is b) #t (%py-it-is b)) (%py-in-pull a b))
       ((%py-view-is b) (python-in-walk a (%py-view-elems b)))
       ; another lang's container: its elements, or its keys.  Asked before
